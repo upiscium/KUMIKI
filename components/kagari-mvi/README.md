@@ -107,17 +107,19 @@ Claude を起動する前に止められる。
 
 Claude に渡すのは、Issue のタイトルと本文だけです。コメントは取得しません（D4）。
 
-**追加で許可する操作**（#431、ADR-0010 D2）：必要とわかっている操作は、`### 追加で許可する操作`（`### Additional permissions` でも可）の見出しの下に、箇条書き 1 行 1 件で宣言できます。書式は `- bash: <command>` です（`ledger add --kind bash --match` と同じ。末尾の `*` は任意の引数）。
+**追加で許可する操作**（#431、ADR-0010 D2）：必要とわかっている操作は、`### 追加で許可する操作`（`### Additional permissions` でも可）の見出しの下に、箇条書き 1 行 1 件で宣言できます。書式は `- bash: <command>`（`ledger add --kind bash --match` と同じ。末尾の `*` は任意の引数）と、`- edit: <絶対パス>`（#567。worktree の外のファイルの編集を許可する。`ledger add --kind edit` と同じ検査）です。
 
 ````markdown
 ### 追加で許可する操作
 - bash: ls -l
 - bash: make build *
+- edit: /tmp/kagari-check/marker.txt
 ````
 
 - **効力の範囲は、その Issue の実行だけ**（`scope=issue`）です。宣言は台帳に書きません。`run-once` が、その実行の `issue-N.grants.json` に、台帳から選んだ許可に加えて宣言の許可を入れます。実行が終われば効力は残らず、別の Issue・次の実行・台帳には影響しません。リポジトリ・ホスト全体の許可は Issue から作れません。`ledger add` か MUSUBI から、人間が登録します。
+- **`bash` の宣言に、実行上の効果はありません**：runner が Claude に渡す `permissions.allow` に `Bash` 全体が入っており、禁止コマンド以外は Claude の規則が許可するためです。宣言は監査の記録（許可の使用の記録）だけを残します。効果があるのは `edit` の宣言で、Claude の規則が許可しない worktree の外の編集（宣言したパスだけ）を、hook が許可します。`..` を含むパス・保護ファイル（`CLAUDE.md`・`.claude/` など）は、宣言があっても許可しません。
 - 承認（`kagari:approved`）が、宣言への同意を兼ねます。承認の後に本文が変わると、#422 の仕組みで止まります（承認し直しが要ります）。
-- 次の場合は、Claude を起動する前に `blocked [HUMAN_DECISION]` にし、`Next:` に本文を直して承認し直すよう書きます：`bash` 以外の `kind`・読めない行（箇条書きでない行を含む）・空の項目・`DENIED_COMMANDS`（`curl`・`gh`・`git push`・`ssh` など。台帳の許可と同じく通りません）・`scope` を広げようとする書き方（`scope=repo`、`リポジトリ全体` など）・複合コマンド（`&&`・`;`・`|` など）・`*` だけの指定。
+- 次の場合は、Claude を起動する前に `blocked [HUMAN_DECISION]` にし、`Next:` に本文を直して承認し直すよう書きます：`bash`・`edit` 以外の `kind`・相対パス・広すぎる一致（`broad_edit_match`）・保護ファイル・`..` を含むパスの `edit`・読めない行（箇条書きでない行を含む）・空の項目・`DENIED_COMMANDS`（`curl`・`gh`・`git push`・`ssh` など。台帳の許可と同じく通りません）・`scope` を広げようとする書き方（`scope=repo`、`リポジトリ全体` など）・複合コマンド（`&&`・`;`・`|` など）・`*` だけの指定。
 - Claude に渡すのも、許可を読むのも本文だけです。コメントに書いた宣言は読みません。
 - Draft PR のコメントと `blocked` のコメントに、「この Issue の宣言から許可した操作」と、実際に使われた操作（audit）を書きます。
 - 宣言が無い Issue の動きは変わりません。
@@ -472,7 +474,7 @@ WantedBy=timers.target
 KAGARI が責任を持たないもの（上の「KAGARI が責任を持つこと」）と、MVI でまだ扱っていないものです。
 
 - **同時に処理する Issue は 1 件**：`work-once` は続けて処理しますが、並列ではありません。
-- **台帳に一致しない操作**：拒否して `blocked` になります。待機と Ask の公開はありません。
+- **台帳に一致しない操作**：`Bash` は、禁止コマンド以外は Claude の規則が許可するので、台帳に一致しなくても実行されます。台帳の許可が効くのは、worktree の外の編集など、Claude の規則が許可しない操作です。それらは、一致しなければ拒否されて `blocked` になります。待機と Ask の公開はありません。
 - **Ready のままの PR**：レビューが「Ready にしない」と判定しても、すでに Ready の PR を、runner は Draft に戻さない（Draft に戻さない）。
 - **台帳のシェルの許可**：`bash -c ls` のような完全一致のシェルを呼ぶ許可も登録できます（人間が登録する前提です）。
 - **止まった Issue**：`running` が付いたまま止まった Issue は、自動では復旧しません。
