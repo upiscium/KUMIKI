@@ -73,12 +73,54 @@ class SnapshotTest(unittest.TestCase):
 class UnusableTest(unittest.TestCase):
     def test_each_unusable_line_is_a_problem(self):  # AC3
         for line in ("- bash: curl http://x", "- bash: gh issue view 1", "- bash: git push origin x",
-                     "- ssh: web1", "- edit: /a/b/c", "just text", "- bash:", "- ", "-", "- bash: ls && rm x",
+                     "- ssh: web1", "- edit: a/b/c", "- edit: /*", "- edit: /a/**", "- edit: /a/*", "- edit: /a/b/../c",
+                     "- edit: /a/b/CLAUDE.md", "- edit: /a/.claude/x", "- edit:", "- edit: /a/b/c (scope=repo)", "just text", "- bash:", "- ", "-", "- bash: ls && rm x",
                      "- bash: *", "- bash: ls (scope=repo)", "- bash: ls --scope host", "- bash: ls リポジトリ全体",
                      "- bash: ls 'x"):
             with self.subTest(line=line):
                 self.assertTrue(dec.problems(body(line)), line)
-        self.assertFalse(dec.problems(body("- bash: ls -l", "- bash: make *")))
+        self.assertFalse(dec.problems(body("- bash: ls -l", "- bash: make *")))  # bash still readable (AC4)
+        self.assertFalse(dec.problems(body("- edit: /tmp/kagari-x/marker.txt", "- edit: /tmp/kagari-x/*.txt")))
+
+
+class EditDeclarationTest(unittest.TestCase):
+    PATH = "/tmp/kagari-x/marker.txt"
+
+    def decide(self, grants, path, tool="Edit"):
+        return led.decide(grants, tool, {"file_path": path}, NOW)[0]
+
+    def test_edit_grant_is_snapshot_only(self):  # AC1
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ledger.json")
+            led.save(path, [])
+            before = open(path, encoding="utf-8").read()
+            grants, _ = snapshot(body("- edit: " + self.PATH, "- bash: ls -l"), 7, path)
+            self.assertEqual([(g["kind"], g["match"]) for g in grants],
+                             [("edit", self.PATH), ("bash", "ls -l")])
+            self.assertTrue(all(g["scope"] == "issue" and g["issue"] == 7 for g in grants))
+            self.assertEqual(open(path, encoding="utf-8").read(), before)
+            self.assertEqual(snapshot(TEST_BODY % 7, 7, path)[0], [])
+            self.assertEqual(snapshot(None, 8, path)[0], [])
+            self.assertEqual(led.for_run(grants, "o/r", 8, led.utcnow()), [])
+
+    def test_hook_allows_only_the_declared_path(self):  # AC2
+        grants, _ = snapshot(body("- edit: " + self.PATH, "- edit: /tmp/kagari-y/*.txt"))
+        for tool in ("Edit", "Write"):
+            self.assertEqual(self.decide(grants, self.PATH, tool), "allow")
+            self.assertEqual(self.decide(grants, "/tmp/kagari-y/a.txt", tool), "allow")
+            self.assertIsNone(self.decide(grants, "/tmp/kagari-x/other.txt", tool))
+            self.assertIsNone(self.decide(grants, "/tmp/kagari-y/sub/a.txt", tool))
+            self.assertIsNone(self.decide(grants, "/tmp/kagari-x/../kagari-x/marker.txt", tool))
+        self.assertEqual(self.decide(grants, "/tmp/kagari-x/CLAUDE.md"), "deny")
+        grants, _ = snapshot(body("- edit: /tmp/kagari-x/CLAUDE.md", "- edit: /tmp/kagari-x/../a/b"))
+        self.assertEqual(grants, [])  # unusable lines never become grants
+
+    def test_edit_report_names_the_declared_operation(self):  # AC4
+        self.assertEqual(dec.matches(body("- edit: " + self.PATH)), ["edit: " + self.PATH])
+        text = dec.report(["edit: " + self.PATH], [{"grant": "issue-7-decl-1", "tool": "Edit",
+                                                    "input": {"file_path": self.PATH}}])
+        self.assertIn("actually used", text)
+        self.assertGreaterEqual(text.count(self.PATH), 2)
 
 
 class RunOnceTest(unittest.TestCase):
@@ -99,7 +141,9 @@ class RunOnceTest(unittest.TestCase):
         return [b["body"] for b in runner.api_calls("POST", "repos/o/r/issues/%d/comments" % number)]
 
     def test_unusable_declarations_block_before_claude_with_next(self):  # AC3
-        for line in ("- bash: curl x", "- bash: ls (scope=host)", "- ssh: web1", "garbage", "- bash:"):
+        for line in ("- bash: curl x", "- bash: ls (scope=host)", "- ssh: web1", "garbage", "- bash:",
+                     "- edit: rel/path/x", "- edit: /*", "- edit: /a/b/**", "- edit: /a/b/CLAUDE.md",
+                     "- edit: /a/b/../c/d"):
             with self.subTest(line=line):
                 runner = FakeRunner(self.routes(body(line)))
                 self.assertEqual(self.run_worker(runner), 0)

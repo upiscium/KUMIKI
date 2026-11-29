@@ -1,6 +1,6 @@
 """Permissions an Issue body declares for its own run (#431, ADR-0010 D2).
 
-`### 追加で許可する操作` lists `- bash: <command>` lines. They are never written to the ledger: run-once puts
+`### 追加で許可する操作` lists `- bash: <command>` and `- edit: <absolute path>` lines (#567). They are never written to the ledger: run-once puts
 grants made from them into this run's snapshot only (scope `issue`). Approval is the consent; a later body edit
 stops the run (#422). Only the body is read, never a comment.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import kagari_mvi_ledger as ledger
 import kagari_mvi_shell as shell
@@ -26,19 +26,35 @@ def declared(body: Optional[str]) -> Optional[List[str]]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+def edit_problem(path: str) -> Optional[str]:
+    """Same checks as `ledger add --kind edit`, plus `..` and protected files (the hook refuses those anyway)."""
+    if not path.startswith("/"):
+        return "an edit path must be absolute"
+    if ".." in path.split("/"):
+        return "an edit path must not contain `..`"
+    if ledger.broad_edit_match(path):
+        return "the edit path is too broad (`/*`, `**`, or a glob without two fixed directories)"
+    if ledger.protected_path(path):
+        return "a protected file (CLAUDE.md, .claude/, workflows ...) cannot be allowed"
+    return None
+
+
 def problem(line: str) -> Optional[str]:
     """Why a declared line cannot be used, or None. Same rules as `ledger add --kind bash`."""
     bullet = re.match(r"^[-*]\s+(.*)$", line)
     if not bullet or not bullet.group(1).strip():
         return "not a one-line bullet with text, or empty"
     kind, sep, match = bullet.group(1).partition(":")
-    if not sep or kind.strip().lower() != "bash":
-        return "only `bash: <command>` is supported"
+    kind = kind.strip().lower()
+    if not sep or kind not in ("bash", "edit"):
+        return "only `bash: <command>` and `edit: <absolute path>` are supported"
     match = match.strip().strip("`").strip()
     if not match:
-        return "empty command"
+        return "empty command" if kind == "bash" else "empty path"
     if WIDER.search(match):
         return "the scope cannot be widened from an Issue (this Issue's run only)"
+    if kind == "edit":
+        return edit_problem(match)
     if match == "*" or shell.simple_argv(match) in (None, [], ["*"]):
         return "must be one plain command (no &&, ;, |, redirects or substitutions; not `*` alone)"
     if shell.command_denied(match):
@@ -53,18 +69,27 @@ def problems(body: Optional[str]) -> List[str]:
             for why in [problem(line)] if why]
 
 
+def items(body: Optional[str]) -> List[Tuple[str, str]]:
+    """(kind, match) of the valid lines."""
+    found = []
+    for line in declared(body) or []:
+        if problem(line) is None:
+            kind, _, match = re.match(r"^[-*]\s+(.*)$", line).group(1).partition(":")  # type: ignore[union-attr]
+            found.append((kind.strip().lower(), match.strip().strip("`").strip()))
+    return found
+
+
 def matches(body: Optional[str]) -> List[str]:
-    """The commands declared (valid lines only)."""
-    return [re.match(r"^[-*]\s+[^:]*:(.*)$", line).group(1).strip().strip("`").strip()  # type: ignore[union-attr]
-            for line in declared(body) or [] if problem(line) is None]
+    """The operations declared (valid lines only): a bash command, or `edit: <path>`."""
+    return [m if k == "bash" else "%s: %s" % (k, m) for k, m in items(body)]
 
 
 def grants(body: Optional[str], repo: str, number: int, now: datetime.datetime) -> List[Dict[str, Any]]:
     expires = ledger.stamp(now + datetime.timedelta(days=1))
-    return [{"id": "issue-%d-decl-%d" % (number, i), "kind": "bash", "match": match, "scope": "issue",
+    return [{"id": "issue-%d-decl-%d" % (number, i), "kind": kind, "match": match, "scope": "issue",
              "repo": repo, "issue": number, "expires": expires, "created": ledger.stamp(now),
              "reason": "declared in the Issue body", "revoked": None, "declared": True}
-            for i, match in enumerate(matches(body), start=1)]
+            for i, (kind, match) in enumerate(items(body), start=1)]
 
 
 def report(commands: List[str], allowed: List[Dict[str, Any]]) -> str:
