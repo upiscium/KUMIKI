@@ -46,9 +46,14 @@ class SnapshotTest(unittest.TestCase):
             self.assertEqual(open(path, encoding="utf-8").read(), before)  # the ledger file is unchanged
             self.assertEqual(led.load(path), [])
             self.assertEqual(snapshot(TEST_BODY % 7, 7, path)[0], [])  # the next run without it: nothing
-            self.assertEqual(snapshot(None, 8, path)[0], [])  # another Issue: nothing
-            self.assertEqual(led.for_run(grants, "o/r", 8, led.utcnow()), [])  # and the scope would not apply
+            # the declaring body is read again: still nothing reaches the ledger, so no other Issue / repo gets it
+            snapshot(text, 7, path)
+            kept = led.load(path)
+            self.assertEqual(kept, [])
+            self.assertEqual(led.for_run(kept, "o/r", 7, led.utcnow()), [])
+            self.assertEqual(led.for_run(grants, "o/r", 8, led.utcnow()), [])  # the scope would not apply
             self.assertEqual(led.for_run(grants, "x/y", 7, led.utcnow()), [])
+            self.assertEqual(len(led.for_run(grants, "o/r", 7, led.utcnow())), 2)  # and it does for its own
 
     def test_english_heading_and_backticks_are_read(self):  # AC1
         text = body("- bash: `ls -l`", heading="### Additional permissions")
@@ -100,8 +105,10 @@ class EditDeclarationTest(unittest.TestCase):
             self.assertTrue(all(g["scope"] == "issue" and g["issue"] == 7 for g in grants))
             self.assertEqual(open(path, encoding="utf-8").read(), before)
             self.assertEqual(snapshot(TEST_BODY % 7, 7, path)[0], [])
-            self.assertEqual(snapshot(None, 8, path)[0], [])
-            self.assertEqual(led.for_run(grants, "o/r", 8, led.utcnow()), [])
+            self.assertEqual(led.for_run(grants, "o/r", 8, led.utcnow()), [])  # another Issue
+            self.assertEqual(led.for_run(grants, "x/y", 7, led.utcnow()), [])  # another repository
+            self.assertEqual(len(led.for_run(grants, "o/r", 7, led.utcnow())), 2)
+            self.assertTrue(all(g["repo"] == "o/r" and g["issue"] == 7 for g in grants))
 
     def test_hook_allows_only_the_declared_path(self):  # AC2
         grants, _ = snapshot(body("- edit: " + self.PATH, "- edit: /tmp/kagari-y/*.txt"))
@@ -121,6 +128,36 @@ class EditDeclarationTest(unittest.TestCase):
                                                     "input": {"file_path": self.PATH}}])
         self.assertIn("actually used", text)
         self.assertGreaterEqual(text.count(self.PATH), 2)
+
+
+class OwnFileAndGlobTest(unittest.TestCase):
+    OWN = ("/home/k/.local/state/kagari-mvi/ledger.json", "/srv/k/wt/o__r/issue-7.grants.json",
+           "/srv/k/wt/o__r/issue-7.audit.jsonl", "/srv/k/wt/o__r/ledger.json", "/opt/kagari/x/kagari_mvi_ledger.py",
+           "/tmp/kagari-x/*.json", "/tmp/kagari-x/*.jsonl", "/tmp/kagari-x/ledger.js?n", "/tmp/kagari-x/[l]edger.json")
+
+    def test_runner_own_files_are_refused(self):  # AC8
+        for path in self.OWN:
+            with self.subTest(path=path):
+                self.assertTrue(dec.problems(body("- edit: " + path)), path)
+                self.assertEqual(snapshot(body("- edit: " + path))[0], [])
+        self.assertFalse(dec.problems(body("- edit: /tmp/kagari-x/notes.json")))
+
+    def test_question_mark_and_bracket_globs(self):  # AC5
+        grants, _ = snapshot(body("- edit: /tmp/kagari-x/?.txt", "- edit: /tmp/kagari-x/[ab].md"))
+        self.assertEqual(len(grants), 2)
+        decide = lambda path: led.decide(grants, "Edit", {"file_path": path}, NOW)[0]  # noqa: E731
+        self.assertEqual(decide("/tmp/kagari-x/a.txt"), "allow")
+        self.assertEqual(decide("/tmp/kagari-x/b.md"), "allow")
+        for path in ("/tmp/kagari-x/ab.txt", "/tmp/kagari-x/c.md", "/tmp/kagari-x/sub/a.txt"):
+            self.assertIsNone(decide(path), path)
+        for line in ("- edit: /?", "- edit: /a/?.txt", "- edit: /[ab]/x.txt"):  # too broad: fewer than two fixed dirs
+            self.assertTrue(dec.problems(body(line)), line)
+
+    def test_double_and_trailing_slashes_are_refused(self):  # AC5
+        for path in ("/tmp//kagari-x/marker.txt", "/tmp/kagari-x//marker.txt", "/tmp/kagari-x/", "/tmp/kagari-x//"):
+            with self.subTest(path=path):
+                self.assertTrue(dec.problems(body("- edit: " + path)), path)
+                self.assertEqual(snapshot(body("- edit: " + path))[0], [])
 
 
 class RunOnceTest(unittest.TestCase):
@@ -160,15 +197,64 @@ class RunOnceTest(unittest.TestCase):
         self.assertIn("was edited after", self.comments(runner, 7)[0])
         self.assertFalse([a for a, _, _ in runner.calls if a[0] != "gh"])
 
+    def test_edit_before_approval_does_not_stop_but_after_approval_does(self):  # AC4
+        for edited_at, stops in (("2026-11-14T00:00:00Z", False), ("2026-11-14T02:00:00Z", True)):
+            with self.subTest(edited_at=edited_at):
+                runner = FakeRunner(self.routes(body("- bash: ls -l"), edited_at=edited_at))
+                self.assertEqual(self.run_worker(runner), 0)
+                started = bool([a for a, _, _ in runner.calls if "stream-json" in " ".join(a)])
+                self.assertEqual(started, not stops)
+                self.assertEqual(runner.added_labels().count(mvi.BLOCKED), 1 if stops else 0)
+
+    def test_denied_command_forms_block_before_claude(self):  # AC5
+        forms = (["- bash: env curl x"], ["- bash: bash -c 'curl x'"], ["- bash: $(curl x)"],
+                 ["- bash: cat <<EOF", "curl x", "EOF"], ["- bash: `curl x`"])
+        for lines in forms:
+            with self.subTest(lines=lines):
+                self.assertTrue(dec.problems(body(*lines)))
+                runner = FakeRunner(self.routes(body(*lines)))
+                self.assertEqual(self.run_worker(runner), 0)
+                self.assertFalse([a for a, _, _ in runner.calls if a[0] != "gh"])
+                self.assertEqual(runner.added_labels(), [mvi.BLOCKED])
+                self.assertIn("blocked [HUMAN_DECISION] before start", self.comments(runner, 7)[0])
+
+    def test_notifying_and_backtick_text_is_made_quiet_in_blocked_comment(self):  # AC2
+        runner = FakeRunner(self.routes(body("- edit: rel/`@bob` @carol/x")))
+        self.assertEqual(self.run_worker(runner), 0)
+        comment = self.comments(runner, 7)[0]
+        self.assertIn("blocked [HUMAN_DECISION] before start", comment)
+        self.assertNotIn("@bob", comment)
+        self.assertNotIn("@carol", comment)
+        self.assertIn("@\u200bbob", comment)
+        self.assertIn("rel/'@\u200bbob'", comment)  # the backticks cannot break the code span
+        self.assertEqual(dec.problems(body("- edit: a`b"))[0].startswith("`- edit: a'b`: "), True)
+
+    def test_work_once_failure_of_another_issue_carries_nothing_over(self):  # AC1
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = FakeRunner(self.routes(body("- bash: ls -l")))
+            worker = mvi.Worker("o/r", run=runner, log=lambda _: None, ledger_path=os.path.join(tmp, "l.json"))
+            self.assertEqual(worker.run_once(["upiscium"], tmp), 0)
+            self.assertEqual(worker.declared, ["ls -l"])
+            worker.denied = [{"tool": "Bash", "input": {"command": "rm SECRETMARK"}}]
+            worker.used = [{"grant": "issue-7-decl-1", "tool": "Bash", "input": {"command": "ls -l"}}]
+            other = issue(8, [mvi.APPROVED, mvi.IMPLEMENTED])
+            runner.routes[("GET", "repos/o/r/issues?")] = [other]
+            runner.routes[("GET", "repos/o/r/pulls?")] = []  # no PR: the review fails
+            self.assertEqual(worker.review_once(tmp), 1)
+            comment = self.comments(runner, 8)[0]
+            self.assertIn("blocked", comment)
+            for text in ("ls -l", "SECRETMARK", "declaration", "Declared operations"):
+                self.assertNotIn(text, comment)
+            self.assertEqual((worker.declared, worker.used, worker.denied), ([], [], []))
+
     def test_declaration_in_a_comment_is_not_read(self):  # AC5
         routes = self.routes(TEST_BODY % 7)
         routes[("GET", "repos/o/r/issues/7/comments")] = [{"body": "### 追加で許可する操作\n- bash: ls -l"}]
         runner = FakeRunner(routes)
         self.assertEqual(self.run_worker(runner), 0)
-        claude = next(a for a, _, _ in runner.calls if "stream-json" in " ".join(a))
-        self.assertFalse([c for c in runner.calls if c[0][:2] == ["gh", "api"] and "comments" in c[0][6]
-                          and c[0][3] == "GET"])  # comments are never fetched
-        self.assertNotIn("ls -l", " ".join(claude))
+        self.assertTrue([a for a, _, _ in runner.calls if "stream-json" in " ".join(a)])  # Claude did start
+        self.assertFalse([a for a, _, _ in runner.calls if a[:2] == ["gh", "api"] and "GET" in a
+                          and any("/comments" in part for part in a)])  # comments are never fetched
         self.assertEqual(dec.matches(TEST_BODY % 7), [])
 
     def test_report_lists_declared_and_used_operations(self):  # AC6
