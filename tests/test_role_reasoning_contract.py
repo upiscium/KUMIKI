@@ -14,19 +14,19 @@ TEMPLATES = (
     "agent-cpp-cmake",
     "agent-typescript-node",
 )
-ROLE_POLICY = {
-    "build": ("openai/gpt-6.1-sol", "high"),
-    "plan": ("openai/gpt-6.1-sol", "high"),
-    "task-orchestrator": ("openai/gpt-6.1-sol", "high"),
-    "maintenance-orchestrator": ("openai/gpt-6.1-sol", "high"),
-    "architect": ("openai/gpt-6.1-sol", "high"),
-    "security-reviewer": ("openai/gpt-6.1-sol", "high"),
-    "reviewer": ("openai/gpt-6-luna", "high"),
-    "investigator": ("openai/gpt-6-luna", "high"),
-    "general": ("openai/gpt-6-luna", "medium"),
-    "explore": ("openai/gpt-6-luna", "medium"),
-    "scout": ("openai/gpt-6-luna", "medium"),
-    "verifier": ("openai/gpt-6-luna", "medium"),
+ROLES = {
+    "build",
+    "plan",
+    "task-orchestrator",
+    "maintenance-orchestrator",
+    "architect",
+    "security-reviewer",
+    "reviewer",
+    "investigator",
+    "general",
+    "explore",
+    "scout",
+    "verifier",
 }
 
 
@@ -48,24 +48,19 @@ def metadata_value(metadata: str, key: str) -> str:
 class RoleReasoningContractTest(unittest.TestCase):
     def test_source_role_set_matches_exact_policy(self) -> None:
         source_roles = {path.stem for path in CORE_AGENTS.glob("*.md")}
-        self.assertEqual(source_roles, set(ROLE_POLICY))
+        self.assertEqual(source_roles, ROLES)
 
-    def test_each_role_has_exact_model(self) -> None:
-        for role, (model, _) in ROLE_POLICY.items():
+    def test_no_role_hard_codes_a_model_or_reasoning_effort(self) -> None:
+        for role in sorted(ROLES):
             with self.subTest(role=role):
                 metadata = frontmatter(CORE_AGENTS / f"{role}.md")
-                self.assertEqual(metadata_value(metadata, "model"), model)
-
-    def test_each_role_has_exact_reasoning_effort(self) -> None:
-        for role, (_, effort) in ROLE_POLICY.items():
-            with self.subTest(role=role):
-                metadata = frontmatter(CORE_AGENTS / f"{role}.md")
-                self.assertEqual(metadata_value(metadata, "reasoningEffort"), effort)
+                self.assertNotRegex(metadata, r"(?m)^model:")
+                self.assertNotRegex(metadata, r"(?m)^reasoningEffort:")
 
     def test_generated_templates_match_all_role_sources_byte_for_byte(self) -> None:
         for template in TEMPLATES:
             generated_agents = ROOT / "templates" / template / ".opencode" / "agents"
-            for role in sorted(ROLE_POLICY):
+            for role in sorted(ROLES):
                 source = CORE_AGENTS / f"{role}.md"
                 generated = generated_agents / f"{role}.md"
                 self.assertEqual(source.read_bytes(), generated.read_bytes(), f"{template}:{role}")

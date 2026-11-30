@@ -58,6 +58,26 @@ class WorktreeLifecycleSmokeTest(unittest.TestCase):
             encoding="utf-8",
         )
         fake_gh.chmod(0o755)
+        fake_opencode = fake_bin / "opencode"
+        roles = [
+            "build", "plan", "task-orchestrator", "maintenance-orchestrator",
+            "architect", "security-reviewer", "reviewer", "investigator",
+            "general", "explore", "scout", "verifier",
+        ]
+        agents = [
+            {"name": role, "model": {"providerID": "openai", "id": "gpt-6-luna"}}
+            for role in roles
+        ]
+        fake_opencode.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1 $2\" = \"debug agents\" ]; then\n"
+            f"  printf '%s\\n' '{json.dumps(agents)}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        fake_opencode.chmod(0o755)
         self.env = dict(os.environ)
         self.env["PATH"] = f"{fake_bin}:{self.env['PATH']}"
 

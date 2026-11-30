@@ -603,5 +603,56 @@ class TaskLifecycleTest(unittest.TestCase):
             self.assertEqual(source.read_bytes(), generated.read_bytes(), source.as_posix())
 
 
+class ConfiguredAgentModelTest(unittest.TestCase):
+    def agent(self, text: str) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        agents = root / ".opencode" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "general.md").write_text(text, encoding="utf-8")
+        return root
+
+    def test_explicit_model_line_is_used(self) -> None:
+        root = self.agent("---\nmodel: acme/one\n---\nbody\n")
+        self.assertEqual("acme/one", lifecycle.configured_agent_model(root, "general"))
+
+    def test_missing_model_resolves_effective_model_from_opencode(self) -> None:
+        root = self.agent("---\nmode: subagent\n---\nbody\n")
+        out = json.dumps(
+            [{"name": "general", "model": {"providerID": "tsumgi", "id": "qwen"}}]
+        )
+        completed = subprocess.CompletedProcess([], 0, out, "")
+        with (
+            mock.patch.object(lifecycle.shutil, "which", return_value="/bin/opencode"),
+            mock.patch.object(lifecycle.subprocess, "run", return_value=completed),
+        ):
+            self.assertEqual(
+                "tsumgi/qwen", lifecycle.configured_agent_model(root, "general")
+            )
+
+    def test_missing_model_fails_closed_without_opencode(self) -> None:
+        root = self.agent("---\nmode: subagent\n---\nbody\n")
+        with (
+            mock.patch.object(lifecycle.shutil, "which", return_value=None),
+            self.assertRaisesRegex(lifecycle.LifecycleError, "opencode CLI is unavailable"),
+        ):
+            lifecycle.configured_agent_model(root, "general")
+
+    def test_missing_model_fails_closed_when_opencode_reports_none(self) -> None:
+        root = self.agent("---\nmode: subagent\n---\nbody\n")
+        completed = subprocess.CompletedProcess([], 0, "[]", "")
+        with (
+            mock.patch.object(lifecycle.shutil, "which", return_value="/bin/opencode"),
+            mock.patch.object(lifecycle.subprocess, "run", return_value=completed),
+            self.assertRaisesRegex(lifecycle.LifecycleError, "no effective model"),
+        ):
+            lifecycle.configured_agent_model(root, "general")
+
+    def test_duplicate_model_lines_are_rejected(self) -> None:
+        root = self.agent("---\nmodel: a/b\nmodel: c/d\n---\nbody\n")
+        with self.assertRaisesRegex(lifecycle.LifecycleError, "at most one model"):
+            lifecycle.configured_agent_model(root, "general")
+
+
 if __name__ == "__main__":
     unittest.main()
