@@ -184,7 +184,8 @@ class AgentSteps:
         prompt = "Issue #%d: %s\n\n%s\n" % (number, issue["title"], issue.get("body") or "")
         try:
             return self.launch_claude(workdir, worktree, "issue-%d-claude" % number, AGENT_TOOLS,
-                                      settings, AGENT_RULES.format(test=test), prompt, audit=audit)
+                                      settings, AGENT_RULES.format(test=test), prompt, audit=audit,
+                                      add_dirs=decl.edit_dirs(issue.get("body")))
         finally:
             for path in (grants, audit):
                 if os.path.lexists(path):
@@ -248,13 +249,16 @@ class AgentSteps:
 
     def launch_claude(self, workdir: str, cwd: str, log_name: str, tools: str,
                       settings: Dict[str, Any], rules: str, prompt: str,
-                      audit: Optional[str] = None) -> Dict[str, Any]:
+                      audit: Optional[str] = None, add_dirs: Sequence[str] = ()) -> Dict[str, Any]:
+        """`add_dirs` only lifts `--restricted`'s confinement; the hook's allow still limits it to declared files."""
         argv = [self.claude, "-p", "--output-format", "stream-json", "--verbose",
                 "--no-session-persistence", "--tools", tools, "--restricted",
                 "--permission-prompts", "none",
                 "--settings=" + json.dumps(settings), "--strict-mcp-config",
                 "--mcp-config=" + json.dumps({"mcpServers": {}}),
                 "--append-system-prompt", rules]
+        if add_dirs:  # variadic: `--` ends it, so it cannot swallow anything after it (#569)
+            argv += ["--add-dir"] + list(add_dirs) + ["--"]
         failed = False
         try:
             output = self.run(self.as_agent(cwd, bounded(AGENT_TIMEOUT) + argv), input=prompt,

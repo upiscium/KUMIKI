@@ -261,7 +261,7 @@ Agent Core owns a repository-local `plan` primary agent so Agent-ready repositor
 
 ```text
 plan
-├── primary = openai/gpt-6.1-sol (high effort)
+├── primary (model from the global OpenCode configuration)
 ├── edit = deny
 ├── question = allow
 ├── bash = deny
@@ -959,26 +959,7 @@ Local commands are never automatically exposed to agents.
 
 ## 21. Model allocation contract
 
-The intended initial role model and effort assignments are:
-
-| Role | Configured model | Effort |
-| --- | --- | --- |
-| `build` | `openai/gpt-6.1-sol` | `high` |
-| `plan` | `openai/gpt-6.1-sol` | `high` |
-| `task-orchestrator` | `openai/gpt-6.1-sol` | `high` |
-| `maintenance-orchestrator` | `openai/gpt-6.1-sol` | `high` |
-| `architect` | `openai/gpt-6.1-sol` | `high` |
-| `security-reviewer` | `openai/gpt-6.1-sol` | `high` |
-| `reviewer` | `openai/gpt-6-luna` | `high` |
-| `investigator` | `openai/gpt-6-luna` | `high` |
-| `general` | `openai/gpt-6-luna` | `medium` |
-| `explore` | `openai/gpt-6-luna` | `medium` |
-| `scout` | `openai/gpt-6-luna` | `medium` |
-| `verifier` | `openai/gpt-6-luna` | `medium` |
-
-The design assigns Sol High to orchestration, planning, architecture, and security-critical review; Luna High to correctness and investigation; and Luna Medium to bounded implementation, exploration, research, and verification. This policy does not introduce `max` or `xhigh` effort settings. `verifier` remains at `medium`; `low` is a future evaluation option only, not a current assignment. Each role has one fixed model and effort; unavailable execution returns `BLOCKED` without model substitution.
-
-Exact provider model IDs are validated at implementation time. Missing model IDs must not be silently substituted with similar names.
+Role files declare no `model:` or `reasoningEffort:`. The user's global OpenCode agent configuration assigns each role's model, and a user may override a role with `OPENCODE_CONFIG` / `OPENCODE_CONFIG_CONTENT`. The lifecycle resolves the effective model (a single declared `model:` line, otherwise `opencode debug agents`) and fails closed when it cannot. Each role has one effective model; unavailable execution returns `BLOCKED` without model substitution. See [`model-availability.md`](model-availability.md).
 
 ## 22. Parallelism contract
 

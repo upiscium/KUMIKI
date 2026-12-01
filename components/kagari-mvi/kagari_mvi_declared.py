@@ -41,6 +41,10 @@ def edit_problem(path: str) -> Optional[str]:
         return "a protected file (CLAUDE.md, .claude/, workflows ...) cannot be allowed"
     if own_file(path):
         return "the ledger, a run's snapshot, audit or the hook file cannot be allowed"
+    parts = path.split("/")  # ["", "tmp", name, ..., file]: the parent directory must be below /tmp (#574)
+    if len(parts) < 4 or parts[1] != "tmp" or not parts[2] or re.search(r"[*?\[]", parts[2]) or "" in parts[2:]:
+        return ("an edit path must be `/tmp/<name>/...` (the parent directory is opened for reading by `--add-dir`, "
+                "so it must be a directory below /tmp)")
     return None
 
 
@@ -100,6 +104,16 @@ def items(body: Optional[str]) -> List[Tuple[str, str]]:
 def matches(body: Optional[str]) -> List[str]:
     """The operations declared (valid lines only): a bash command, or `edit: <path>`."""
     return [m if k == "bash" else "%s: %s" % (k, m) for k, m in items(body)]
+
+
+def edit_dirs(body: Optional[str]) -> List[str]:
+    """Parent directories of the declared edit paths that passed `edit_problem` (for `--add-dir`, #569)."""
+    found: List[str] = []
+    for kind, match in items(body):
+        parent = match.rsplit("/", 1)[0] or "/"
+        if kind == "edit" and parent not in found:
+            found.append(parent)
+    return found
 
 
 def grants(body: Optional[str], repo: str, number: int, now: datetime.datetime) -> List[Dict[str, Any]]:
