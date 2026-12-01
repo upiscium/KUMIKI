@@ -88,6 +88,16 @@ def matches(body: Optional[str]) -> List[str]:
     return [m if k == "bash" else "%s: %s" % (k, m) for k, m in items(body)]
 
 
+def edit_dirs(body: Optional[str]) -> List[str]:
+    """Parent directories of the declared edit paths that passed `edit_problem` (for `--add-dir`, #569)."""
+    found: List[str] = []
+    for kind, match in items(body):
+        parent = match.rsplit("/", 1)[0] or "/"
+        if kind == "edit" and parent not in found:
+            found.append(parent)
+    return found
+
+
 def grants(body: Optional[str], repo: str, number: int, now: datetime.datetime) -> List[Dict[str, Any]]:
     expires = ledger.stamp(now + datetime.timedelta(days=1))
     return [{"id": "issue-%d-decl-%d" % (number, i), "kind": kind, "match": match, "scope": "issue",
