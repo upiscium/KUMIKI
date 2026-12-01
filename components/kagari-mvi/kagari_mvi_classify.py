@@ -26,7 +26,8 @@ TEMPORARY = ("Internal Server Error", "Bad Gateway", "Service Unavailable", "Gat
              "timed out", "rate limit", "unexpected end of JSON input")
 BEFORE_START = ("No `labeled` event", "not in the allow list", "was edited after", "no test command",
                 "placement sections", "not one-line bullets", "settings.local.json",
-                "touch files that need a human decision", "Issue body has no", "decision sections")
+                "touch files that need a human decision", "declared `edit` directory",
+                "Issue body has no", "decision sections")
 AGENT = re.compile(r"status(?::|\s+is)\s*`?BLOCKED(?::\s*(HUMAN_DECISION|OPERATIONAL):)?", re.I)
 
 
@@ -37,6 +38,8 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
     if error is None or isinstance(error, Blocked):
         if message.startswith("Claude Code failed to authenticate"):
             return OPERATIONAL, STEPS["auth"]
+        if message.startswith("Could not create the declared `edit` directory"):
+            return OPERATIONAL, STEPS["env"]
         agent = AGENT.search(message)
         if agent and agent.group(1):
             return (HUMAN_DECISION, STEPS["decide"]) if agent.group(1).upper() == HUMAN_DECISION \
