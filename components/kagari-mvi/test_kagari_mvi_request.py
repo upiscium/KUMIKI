@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -99,6 +100,20 @@ class ApprovalRequestTest(unittest.TestCase):
         self.assertIn("未確認（レビュアーが `DEVIATION:` を出さなかった）", text)
         self.assertIsNone(rq.note("SUMMARY: a\nSUMMARY: b", "SUMMARY"))
         self.assertIsNone(rq.note("SUMMARY:   ", "SUMMARY"))
+
+    def test_a_failed_request_post_does_not_block_a_reviewed_ready_pr(self):  # review finding on #579
+        boom = mock.patch.object(rq.RequestSteps, "post_approval_request", side_effect=mvi.CommandError(["gh"], 1, "boom"))
+        with boom:
+            code, posts, runner = review()
+        self.assertEqual(code, 0)
+        self.assertFalse([p for p in posts if rq.request_head(p)])  # no request was posted ...
+        self.assertEqual(runner.added_labels(), [mvi.RUNNING, mvi.REVIEWED])  # ... and the review still ends reviewed
+        self.assertNotIn(mvi.BLOCKED, runner.added_labels())
+
+    def test_a_mention_copied_from_the_issue_does_not_notify(self):  # review finding on #579
+        text = self.request(body=BODY.replace("review-once → Ready → 依頼", "review-once → @bob に聞く"))[0][0]
+        self.assertIn("@​bob", text)
+        self.assertNotIn("@bob", text)
 
     def test_an_old_head_request_is_marked_stale_and_never_reused(self):  # AC7
         old = {"id": 5, "user": {"login": "runner"}, "body": rq.MARK % "dead99" + "\nold request"}

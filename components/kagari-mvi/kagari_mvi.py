@@ -192,7 +192,10 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
                 raise not_ready
             if ready:  # HDC R2 (#476): only a Ready PR needs a human's decision
                 stage = "request"
-                self.post_approval_request(pr["number"], issue, head, outcome, test_report, fresh)
+                try:
+                    self.post_approval_request(pr["number"], issue, head, outcome, test_report, fresh)
+                except Exception as error:  # noqa: BLE001 - reviewed and Ready: a missing request must not block it
+                    self.log("#%d approval request not posted: %s" % (number, error))
             stage = "labels"
             self.add_labels(number, REVIEWED)
             self.remove_label(number, RUNNING)

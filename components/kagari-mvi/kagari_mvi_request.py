@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from kagari_mvi_issue import section_text
+from kagari_mvi_ledger import quiet
 from kagari_mvi_parse import tail
 from kagari_mvi_state import runner_exit_code
 
@@ -56,7 +57,8 @@ def declared_tests(test_report: str) -> Optional[str]:
 
 
 def quote(text: str) -> str:
-    return "\n".join("> " + line for line in text.strip().splitlines())
+    """Quoted lines; an `@name` in them must not notify anyone (#476)."""
+    return "\n".join("> " + quiet(line) for line in text.strip().splitlines())
 
 
 def problems(outcome: Dict[str, Any], fresh: bool, test_report: str) -> List[str]:
