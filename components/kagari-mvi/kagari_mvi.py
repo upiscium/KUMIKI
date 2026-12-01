@@ -27,6 +27,7 @@ from kagari_mvi_limit import LimitSteps
 from kagari_mvi_orphan import orphan_branch
 from kagari_mvi_parse import tail
 from kagari_mvi_report import report, review_report
+from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
 import kagari_mvi_targets as targets  # noqa: E402
@@ -42,7 +43,7 @@ PER_PAGE = 100
 quote_path = lambda value: urllib.parse.quote(value, safe="")  # noqa: E731
 
 
-class Worker(AgentSteps, CleanupSteps, LimitSteps):
+class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
     def __init__(self, repo: str, run: Runner = subprocess_runner,
                  log: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
                  agent_user: str = "kagari-agent", claude: str = "claude",
@@ -189,6 +190,9 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps):
             if not_ready is not None:
                 stage = "ready"
                 raise not_ready
+            if ready:  # HDC R2 (#476): only a Ready PR needs a human's decision
+                stage = "request"
+                self.post_approval_request(pr["number"], issue, head, outcome, test_report, fresh)
             stage = "labels"
             self.add_labels(number, REVIEWED)
             self.remove_label(number, RUNNING)
@@ -327,6 +331,8 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps):
                 kind, stage, tail(detail).replace("```", "'''"))
         body += ledger.denial_report(self.denied, self.repo, number)  # still one comment
         body += decl.report(self.declared, self.used)
+        if kind == "HUMAN_DECISION":  # TECHNICAL / OPERATIONAL need no human decision (#476)
+            body += self.decision_section(number, stage, str(error) if isinstance(error, Blocked) else detail)
         body += "\n\nNext: " + step
         self.log("#%d %s" % (number, body))
         # Add blocked before removing running: if adding fails, running stays
