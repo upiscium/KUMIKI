@@ -82,6 +82,16 @@ class UnusableTest(unittest.TestCase):
         self.assertFalse(dec.problems(body("- bash: ls -l", "- bash: make *")))  # bash still readable (AC4)
         self.assertFalse(dec.problems(body("- edit: /tmp/kagari-x/marker.txt", "- edit: /tmp/kagari-x/*.txt")))
 
+    def test_edit_location_is_below_tmp_name(self):  # AC1 AC2 AC3
+        for path in ("/tmp/x/marker.txt", "/tmp/x/y/marker.txt"):
+            with self.subTest(path=path):
+                self.assertIsNone(dec.edit_problem(path))
+        for path in ("/tmp/marker.txt", "/tmp/", "/tmp", "/etc/foo.conf", "/root/a/b.txt", "/home/u/a/b.txt",
+                     "/srv/kagari/x/y.txt", "/tmpx/a/b.txt", "/tmp/../etc/foo.conf", "/tmp/x/../../etc/foo.conf",
+                     "/tmp/x/../y/z", "/tmp/*/b.txt", "/tmp//b.txt"):
+            with self.subTest(path=path):
+                self.assertTrue(dec.edit_problem(path), path)
+
 
 class EditDeclarationTest(unittest.TestCase):
     PATH = "/tmp/kagari-x/marker.txt"
@@ -143,7 +153,8 @@ class RunOnceTest(unittest.TestCase):
     def test_unusable_declarations_block_before_claude_with_next(self):  # AC3
         for line in ("- bash: curl x", "- bash: ls (scope=host)", "- ssh: web1", "garbage", "- bash:",
                      "- edit: rel/path/x", "- edit: /*", "- edit: /a/b/**", "- edit: /a/b/CLAUDE.md",
-                     "- edit: /a/b/../c/d"):
+                     "- edit: /a/b/../c/d", "- edit: /tmp/marker.txt", "- edit: /etc/foo.conf",
+                     "- edit: /root/a/b.txt", "- edit: /srv/kagari/x/y.txt", "- edit: /tmp/x/../../etc/foo.conf"):
             with self.subTest(line=line):
                 runner = FakeRunner(self.routes(body(line)))
                 self.assertEqual(self.run_worker(runner), 0)

@@ -36,6 +36,10 @@ def edit_problem(path: str) -> Optional[str]:
         return "the edit path is too broad (`/*`, `**`, or a glob without two fixed directories)"
     if ledger.protected_path(path):
         return "a protected file (CLAUDE.md, .claude/, workflows ...) cannot be allowed"
+    parts = path.split("/")  # ["", "tmp", name, ..., file]: the parent directory must be below /tmp (#574)
+    if len(parts) < 4 or parts[1] != "tmp" or not parts[2] or re.search(r"[*?\[]", parts[2]) or "" in parts[2:]:
+        return ("an edit path must be `/tmp/<name>/...` (the parent directory is opened for reading by `--add-dir`, "
+                "so it must be a directory below /tmp)")
     return None
 
 
