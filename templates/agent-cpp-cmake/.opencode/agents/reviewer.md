@@ -1,8 +1,6 @@
 ---
 description: Read-only correctness and maintainability reviewer
 mode: subagent
-model: openai/gpt-6-luna
-reasoningEffort: high
 permission:
   edit: deny
   task: deny

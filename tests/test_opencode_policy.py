@@ -641,23 +641,13 @@ class OpenCodePolicyTest(unittest.TestCase):
         ):
             self.assertEqual(edit[path], "deny", path)
 
-    def test_model_assignment_is_exact(self) -> None:
-        expected = {
-            "build.md": "openai/gpt-6.1-sol",
-            "plan.md": "openai/gpt-6.1-sol",
-            "task-orchestrator.md": "openai/gpt-6.1-sol",
-            "maintenance-orchestrator.md": "openai/gpt-6.1-sol",
-            "general.md": "openai/gpt-6-luna",
-            "explore.md": "openai/gpt-6-luna",
-            "verifier.md": "openai/gpt-6-luna",
-            "reviewer.md": "openai/gpt-6-luna",
-            "investigator.md": "openai/gpt-6-luna",
-            "security-reviewer.md": "openai/gpt-6.1-sol",
-            "scout.md": "openai/gpt-6-luna",
-            "architect.md": "openai/gpt-6.1-sol",
-        }
-        for filename, model in expected.items():
-            self.assertIn(f"model: {model}", frontmatter(AGENTS / filename), filename)
+    def test_roles_delegate_model_to_global_configuration(self) -> None:
+        # The model is chosen by the user's global OpenCode configuration (or a
+        # per-role OPENCODE_CONFIG override), never hard-coded in the repository.
+        for path in sorted(AGENTS.glob("*.md")):
+            front = frontmatter(path)
+            self.assertNotRegex(front, r"(?m)^model:", path.name)
+            self.assertNotRegex(front, r"(?m)^reasoningEffort:", path.name)
 
     def test_no_model_fallback_agents(self) -> None:
         self.assertFalse(list(AGENTS.glob("*-fallback.md")))
@@ -756,7 +746,7 @@ class OpenCodePolicyTest(unittest.TestCase):
         permission = permission_for("plan")
 
         self.assertIn("mode: primary", front)
-        self.assertIn("model: openai/gpt-6.1-sol", front)
+        self.assertNotIn("model:", front)
         self.assertEqual(permission.get("edit"), "deny")
         self.assertEqual(permission.get("question"), "allow")
         self.assertEqual(permission.get("skill"), "allow")

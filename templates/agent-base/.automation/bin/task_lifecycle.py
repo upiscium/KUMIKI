@@ -805,6 +805,49 @@ def validate_persisted_work_unit(identifier: object, unit: object) -> None:
         raise LifecycleError(f"Work Unit has no state transition: {identifier}")
 
 
+def _opencode_effective_model(worktree: Path, role: str) -> str:
+    """Resolve the model OpenCode will run for ``role`` (fail closed).
+
+    Used when the agent file declares no ``model:``; the global OpenCode
+    configuration (or a user override such as OPENCODE_CONFIG) decides.
+    """
+
+    opencode = shutil.which("opencode")
+    if opencode is None:
+        raise LifecycleError(
+            f"role {role} declares no model and the opencode CLI is unavailable "
+            "to resolve the effective model"
+        )
+    try:
+        result = subprocess.run(
+            [opencode, "debug", "agents"],
+            cwd=worktree,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        )
+        agents = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise LifecycleError(
+            f"cannot resolve the effective model for role {role} from opencode"
+        ) from exc
+    for agent in agents if isinstance(agents, list) else []:
+        if isinstance(agent, dict) and agent.get("name") == role:
+            model = agent.get("model")
+            if isinstance(model, dict):
+                provider, model_id = model.get("providerID"), model.get("id")
+                configured = f"{provider}/{model_id}"
+                if (
+                    isinstance(provider, str)
+                    and isinstance(model_id, str)
+                    and re.fullmatch(r"[^\s/]+/[^\s/]+", configured)
+                ):
+                    return configured
+            break
+    raise LifecycleError(f"opencode reports no effective model for role {role}")
+
+
 def configured_agent_model(worktree: Path, role: str) -> str:
     if role not in WORK_UNIT_ROLES:
         raise LifecycleError(f"invalid persisted Work Unit role: {role!r}")
@@ -824,10 +867,13 @@ def configured_agent_model(worktree: Path, role: str) -> str:
         match = re.fullmatch(r"model:\s*(.*?)\s*", line)
         if match is not None:
             declarations.append(match.group(1))
-    if len(declarations) != 1:
+    if len(declarations) > 1:
         raise LifecycleError(
-            f"configured agent must declare exactly one model for role {role}: {path}"
+            f"configured agent must declare at most one model for role {role}: {path}"
         )
+    if not declarations:
+        # No repository-local model: the user's OpenCode configuration decides.
+        return _opencode_effective_model(worktree, role)
     configured = declarations[0]
     if len(configured) >= 2 and configured[0] == configured[-1] and configured[0] in {'"', "'"}:
         configured = configured[1:-1]
