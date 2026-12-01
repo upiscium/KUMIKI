@@ -136,6 +136,20 @@ def protected_paths(paths: Sequence[str]) -> List[str]:
 
 
 
+# $1 = directory under /tmp/<name>, $2 = agent user. Prints `BLOCK <why>` for a bad level; mkdir failure exits 1.
+EDIT_DIR_SCRIPT = r'''p=/tmp; u=$2; IFS=/; set -f
+for part in ${1#/tmp/}; do
+  [ -n "$part" ] || continue
+  p=$p/$part
+  if [ -L "$p" ]; then echo "BLOCK $p is a symbolic link"; exit 0; fi
+  if [ -e "$p" ]; then
+    [ -d "$p" ] || { echo "BLOCK $p is not a directory"; exit 0; }
+    [ "$(stat -c %U "$p")" = "$u" ] || { echo "BLOCK $p is not owned by $u"; exit 0; }
+  else mkdir -m 700 "$p" || exit 1
+  fi
+done'''
+
+
 class Blocked(Exception):
     """Stop processing and block the Issue with this comment."""
 
@@ -167,6 +181,8 @@ class AgentSteps:
         if os.path.lexists(os.path.join(worktree, ".claude", "settings.local.json")):
             raise Blocked("The repository commits `.claude/settings.local.json`; it would widen "
                           "Claude's permissions (hooks, allow rules, plugins). Remove it to proceed.")
+        for edit_dir in decl.edit_dirs(issue.get("body")):  # before Claude: `--add-dir` ignores a missing dir (#576)
+            self.prepare_edit_dir(edit_dir)
         settings = {
             "permissions": {"allow": ["Bash", "Read", "Glob", "Grep", "Edit(/%s/**)" % worktree,
                                       "Write(/%s/**)" % worktree],
@@ -190,6 +206,18 @@ class AgentSteps:
             for path in (grants, audit):
                 if os.path.lexists(path):
                     os.remove(path)
+
+    def prepare_edit_dir(self, path: str) -> None:
+        """Create the missing levels below /tmp/<name> as the agent user (0700); refuse links, files, other owners."""
+        try:
+            out = self.run(["sudo", "-n", "-u", self.agent_user, "-H", "--", "sh", "-c", EDIT_DIR_SCRIPT,
+                            "sh", path, self.agent_user])
+        except Exception as error:  # noqa: BLE001 - nothing was started: report it as an environment problem
+            raise Blocked("Could not create the declared `edit` directory `%s`: %s" % (path, error))
+        refused = [line[6:] for line in (out or "").splitlines() if line.startswith("BLOCK ")]
+        if refused:
+            raise Blocked("The declared `edit` directory `%s` cannot be used: %s. Remove or fix it, or declare "
+                          "another path." % (path, refused[0]))
 
     def write_grants(self, grants: str, audit: str, number: int, body: Optional[str] = None) -> None:
         """Snapshot of the ledger grants for this run (the agent cannot read the ledger itself)."""
