@@ -7,6 +7,7 @@ stops the run (#422). Only the body is read, never a comment.
 from __future__ import annotations
 
 import datetime
+import fnmatch
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,13 +35,29 @@ def edit_problem(path: str) -> Optional[str]:
         return "an edit path must not contain `..`"
     if ledger.broad_edit_match(path):
         return "the edit path is too broad (`/*`, `**`, or a glob without two fixed directories)"
+    if "" in path.split("/")[1:]:
+        return "an edit path must not contain `//` or end with `/`"
     if ledger.protected_path(path):
         return "a protected file (CLAUDE.md, .claude/, workflows ...) cannot be allowed"
+    if own_file(path):
+        return "the ledger, a run's snapshot, audit or the hook file cannot be allowed"
     parts = path.split("/")  # ["", "tmp", name, ..., file]: the parent directory must be below /tmp (#574)
     if len(parts) < 4 or parts[1] != "tmp" or not parts[2] or re.search(r"[*?\[]", parts[2]) or "" in parts[2:]:
         return ("an edit path must be `/tmp/<name>/...` (the parent directory is opened for reading by `--add-dir`, "
                 "so it must be a directory below /tmp)")
     return None
+
+
+OWN_NAMES = ("x.grants.json", "x.audit.jsonl", "ledger.json", "kagari_mvi_ledger.py")
+
+
+def own_file(path: str) -> bool:
+    """The runner's own files: the ledger, a run's snapshot and audit, the hook script. A glob counts if it could match."""
+    last = path.split("/")[-1]
+    return (last.endswith((".grants.json", ".audit.jsonl")) or last in OWN_NAMES[2:]
+            or (last.startswith("kagari_mvi") and last.endswith(".py"))
+            or (any(c in last for c in ledger.GLOB_CHARS) and any(fnmatch.fnmatchcase(n, last) for n in OWN_NAMES))
+            or "kagari-mvi" in path.split("/")[:-1])
 
 
 def problem(line: str) -> Optional[str]:
@@ -69,7 +86,8 @@ def problem(line: str) -> Optional[str]:
 
 
 def problems(body: Optional[str]) -> List[str]:
-    return ["`%s`: %s" % (line[:80], why) for line in declared(body) or []
+    clean = lambda text: ledger.quiet(text[:80].replace("`", "'").replace("\n", " "))  # noqa: E731
+    return ["`%s`: %s" % (clean(line), why) for line in declared(body) or []
             for why in [problem(line)] if why]
 
 

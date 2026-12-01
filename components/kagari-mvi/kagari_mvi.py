@@ -139,6 +139,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps):
 
     def review_once(self, workdir: str, also: Optional[int] = None) -> int:
         """`also`: an Issue number to read directly (GET), since the label search lags (#535)."""
+        self.denied, self.declared, self.used = [], [], []  # nothing of an earlier run_once in a failure comment
         found = self.list_open_labeled(IMPLEMENTED)
         if also is not None and all(i["number"] != also for i in found):
             found = found + [self.api("GET", self.repo_path("/issues/%d" % also))]
