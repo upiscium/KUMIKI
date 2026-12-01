@@ -118,8 +118,9 @@ Claude に渡すのは、Issue のタイトルと本文だけです。コメン�
 
 - **効力の範囲は、その Issue の実行だけ**（`scope=issue`）です。宣言は台帳に書きません。`run-once` が、その実行の `issue-N.grants.json` に、台帳から選んだ許可に加えて宣言の許可を入れます。実行が終われば効力は残らず、別の Issue・次の実行・台帳には影響しません。リポジトリ・ホスト全体の許可は Issue から作れません。`ledger add` か MUSUBI から、人間が登録します。
 - **`bash` の宣言に、実行上の効果はありません**：runner が Claude に渡す `permissions.allow` に `Bash` 全体が入っており、禁止コマンド以外は Claude の規則が許可するためです。宣言は監査の記録（許可の使用の記録）だけを残します。効果があるのは `edit` の宣言で、Claude の規則が許可しない worktree の外の編集（宣言したパスだけ）を、hook が許可します。`..` を含むパス・保護ファイル（`CLAUDE.md`・`.claude/` など）は、宣言があっても許可しません。
+- **`edit` の宣言の場所と読み取りの拡大（#574）**：宣言できる `edit` のパスは `/tmp/<名前>/` 以下に限ります（`/tmp/x/marker.txt` は可。`/tmp/marker.txt` は親が `/tmp` 自体なので不可。`/etc`・ホーム・`/srv/kagari/` 配下も不可）。runner は、宣言した `edit` の親ディレクトリを `--add-dir` に渡すため、その親ディレクトリ配下の読み取り（`Read`・`Glob`・`Grep`）は、hook を通らずに開きます（この 3 つは `permissions.allow` に無条件で入っており、hook の matcher は `Bash|Edit|Write` です）。書き込みは、hook が、宣言したファイルだけに絞ります。
 - 承認（`kagari:approved`）が、宣言への同意を兼ねます。承認の後に本文が変わると、#422 の仕組みで止まります（承認し直しが要ります）。
-- 次の場合は、Claude を起動する前に `blocked [HUMAN_DECISION]` にし、`Next:` に本文を直して承認し直すよう書きます：`bash`・`edit` 以外の `kind`・相対パス・広すぎる一致（`broad_edit_match`）・保護ファイル・`..` を含むパスの `edit`・読めない行（箇条書きでない行を含む）・空の項目・`DENIED_COMMANDS`（`curl`・`gh`・`git push`・`ssh` など。台帳の許可と同じく通りません）・`scope` を広げようとする書き方（`scope=repo`、`リポジトリ全体` など）・複合コマンド（`&&`・`;`・`|` など）・`*` だけの指定。
+- 次の場合は、Claude を起動する前に `blocked [HUMAN_DECISION]` にし、`Next:` に本文を直して承認し直すよう書きます：`bash`・`edit` 以外の `kind`・相対パス・広すぎる一致（`broad_edit_match`）・保護ファイル・`..` を含むパスの `edit`・`/tmp/<名前>/` 以下でない `edit`・読めない行（箇条書きでない行を含む）・空の項目・`DENIED_COMMANDS`（`curl`・`gh`・`git push`・`ssh` など。台帳の許可と同じく通りません）・`scope` を広げようとする書き方（`scope=repo`、`リポジトリ全体` など）・複合コマンド（`&&`・`;`・`|` など）・`*` だけの指定。
 - Claude に渡すのも、許可を読むのも本文だけです。コメントに書いた宣言は読みません。
 - Draft PR のコメントと `blocked` のコメントに、「この Issue の宣言から許可した操作」と、実際に使われた操作（audit）を書きます。
 - 宣言が無い Issue の動きは変わりません。
