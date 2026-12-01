@@ -153,6 +153,45 @@ class RunOnceTest(unittest.TestCase):
                 self.assertIn("blocked [HUMAN_DECISION] before start", comment)
                 self.assertIn("Next:", comment)
 
+    def claude_calls(self, text):
+        runner = FakeRunner(self.routes(text))
+        self.assertEqual(self.run_worker(runner), 0)
+        return [a for a, _, _ in runner.calls if "stream-json" in " ".join(a)]
+
+    def test_declared_edit_dirs_go_to_add_dir_and_end_with_a_separator(self):  # AC1
+        for edits, dirs in ((["/tmp/kagari-x/marker.txt"], ["/tmp/kagari-x"]),
+                            (["/tmp/kagari-x/a.txt", "/tmp/kagari-x/b.txt", "/tmp/kagari-y/*.txt"],
+                             ["/tmp/kagari-x", "/tmp/kagari-y"])):
+            with self.subTest(edits=edits):
+                calls = self.claude_calls(body(*["- edit: " + e for e in edits], "- bash: ls -l"))
+                self.assertEqual(len(calls), 1)
+                argv = calls[0]
+                at = argv.index("--add-dir")
+                self.assertEqual(argv[at + 1:at + 1 + len(dirs)], dirs)
+                self.assertEqual(argv[at + 1 + len(dirs)], "--")  # the variadic option cannot eat what follows
+                self.assertEqual(argv.count("--add-dir"), 1)
+                settings = json.loads(next(a for a in argv if a.startswith("--settings="))[len("--settings="):])
+                self.assertFalse([r for r in settings["permissions"]["allow"] if "kagari-x" in r])
+
+    def test_no_edit_declaration_means_no_add_dir_and_review_never_gets_it(self):  # AC2
+        for text in (TEST_BODY % 7, body("- bash: ls -l")):
+            with self.subTest(text=text[-20:]):
+                self.assertNotIn("--add-dir", self.claude_calls(text)[0])
+        self.assertEqual(dec.edit_dirs(body("- edit: /a/b/../c/d", "- edit: rel/x")), [])
+        runner = FakeRunner({})
+        worker = mvi.Worker("o/r", run=runner, log=lambda _: None)
+        with tempfile.TemporaryDirectory() as tmp:
+            worker.run_review(tmp, tmp, 7, ["x"], "diff", "ok", None)
+        review = [a for a, _, _ in runner.calls if "stream-json" in " ".join(a)]
+        self.assertEqual(len(review), 1)
+        self.assertNotIn("--add-dir", review[0])
+
+    def test_dir_is_opened_but_undeclared_sibling_is_not_allowed(self):  # AC4
+        grants, _ = snapshot(body("- edit: /tmp/kagari-x/marker.txt"))
+        self.assertEqual(dec.edit_dirs(body("- edit: /tmp/kagari-x/marker.txt")), ["/tmp/kagari-x"])
+        self.assertEqual(led.decide(grants, "Write", {"file_path": "/tmp/kagari-x/marker.txt"}, NOW)[0], "allow")
+        self.assertIsNone(led.decide(grants, "Write", {"file_path": "/tmp/kagari-x/other.txt"}, NOW)[0])
+
     def test_body_edited_after_approval_stops_the_run(self):  # AC4
         runner = FakeRunner(self.routes(body("- bash: ls -l"), edited_at="2026-11-14T02:00:00Z"))
         self.assertEqual(self.run_worker(runner), 0)
