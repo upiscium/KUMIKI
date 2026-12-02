@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -150,6 +151,30 @@ for part in ${1#/tmp/}; do
 done'''
 
 
+# $1 = `exact` or `prefix`, $2 = the mark. Runs as the agent user: only its own processes are looked at, and only
+# those whose KAGARI_RUN matches are killed. The mark is data ($2), never part of the script text.
+KILL_SCRIPT = r'''mode=$1; want=$2; me=$(id -u)
+[ -n "$want" ] || exit 0
+for d in /proc/[0-9]*; do
+  [ "$d" = "/proc/$$" ] && continue
+  [ "$(stat -c %u "$d" 2>/dev/null)" = "$me" ] || continue
+  v=$(tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -m1 '^KAGARI_RUN=') || continue
+  v=${v#KAGARI_RUN=}
+  case $mode in
+    exact) [ "$v" = "$want" ] || continue ;;
+    prefix) case $v in "$want"*) ;; *) continue ;; esac ;;
+    *) continue ;;
+  esac
+  kill -KILL "${d#/proc/}" 2>/dev/null
+done
+exit 0'''
+
+
+def new_mark(slug: str, number: Any, stage: str) -> str:
+    """`<slug>:<issue>:<stage>:<random>`; the random part is new for every call (every run)."""
+    return "%s:%s:%s:%s" % (slug, number, stage, secrets.token_hex(8))
+
+
 class Blocked(Exception):
     """Stop processing and block the Issue with this comment."""
 
@@ -165,9 +190,12 @@ class UsageLimit(Exception):
 class AgentSteps:
     """Agent-side steps; the host class provides run, slug, agent_user, claude, agent_config_dir."""
 
-    def as_agent(self, cwd: str, argv: List[str], login: bool = True) -> List[str]:
-        """Run argv as the agent user; sudo resets the environment."""
-        env = ["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+    def issue_prefix(self, number: int) -> str:
+        return "%s:%s:" % (self.slug, number)
+
+    def as_agent(self, cwd: str, argv: List[str], mark: str, login: bool = True) -> List[str]:
+        """Run argv as the agent user; sudo resets the environment. `mark` becomes KAGARI_RUN."""
+        env = ["KAGARI_RUN=" + mark, "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
                "GIT_TERMINAL_PROMPT=0"]
         if self.agent_config_dir:
             env.append("CLAUDE_CONFIG_DIR=%s" % self.agent_config_dir)
@@ -201,7 +229,8 @@ class AgentSteps:
         try:
             return self.launch_claude(workdir, worktree, "issue-%d-claude" % number, AGENT_TOOLS,
                                       settings, AGENT_RULES.format(test=test), prompt, audit=audit,
-                                      add_dirs=decl.edit_dirs(issue.get("body")))
+                                      add_dirs=decl.edit_dirs(issue.get("body")),
+                                      mark=new_mark(self.slug, number, "agent"))
         finally:
             for path in (grants, audit):
                 if os.path.lexists(path):
@@ -253,7 +282,8 @@ class AgentSteps:
             return outcome
         outcome = self.launch_claude(workdir, review_dir, "issue-%d-review" % number, REVIEW_TOOLS,
                                      settings, REVIEW_RULES.format(access="The current directory is "
-                                     "a checkout of the PR head; you may only read it."), prompt)
+                                     "a checkout of the PR head; you may only read it."), prompt,
+                                     mark=new_mark(self.slug, number, "review"))
         outcome["verdicts"] = review_verdicts(outcome["text"], len(criteria))
         outcome["tests"] = tests_verdict(outcome["text"])
         outcome["delegation"] = delegation_verdict(outcome["text"]) if declared is not None else None
@@ -277,7 +307,8 @@ class AgentSteps:
 
     def launch_claude(self, workdir: str, cwd: str, log_name: str, tools: str,
                       settings: Dict[str, Any], rules: str, prompt: str,
-                      audit: Optional[str] = None, add_dirs: Sequence[str] = ()) -> Dict[str, Any]:
+                      audit: Optional[str] = None, add_dirs: Sequence[str] = (),
+                      mark: str = "") -> Dict[str, Any]:
         """`add_dirs` only lifts `--restricted`'s confinement; the hook's allow still limits it to declared files."""
         argv = [self.claude, "-p", "--output-format", "stream-json", "--verbose",
                 "--no-session-persistence", "--tools", tools, "--restricted",
@@ -289,7 +320,7 @@ class AgentSteps:
             argv += ["--add-dir"] + list(add_dirs) + ["--"]
         failed = False
         try:
-            output = self.run(self.as_agent(cwd, bounded(AGENT_TIMEOUT) + argv), input=prompt,
+            output = self.run(self.as_agent(cwd, bounded(AGENT_TIMEOUT) + argv, mark), input=prompt,
                               timeout=AGENT_TIMEOUT + 60)
         except CommandError as error:
             output, failed = error.output, True
@@ -337,9 +368,12 @@ class AgentSteps:
                               ", ".join("`%s`" % path for path in protected), sha, worktree))
         return sha, protected_paths(names)
 
-    def kill_agent_processes(self) -> None:
-        # Not under timeout/as_agent: kill(-1) spares only the sending shell, not its parents.
-        self.run(["sudo", "-n", "-u", self.agent_user, "-H", "--", "sh", "-c", "kill -KILL -1; true"])
+    def kill_agent_processes(self, mark: Optional[str] = None, prefix: Optional[str] = None) -> None:
+        """Kill the agent-side processes of one run (`mark`, exact) or of one Issue (`prefix`); never all."""
+        if (mark is None) == (prefix is None) or not (mark or prefix):
+            raise ValueError("kill_agent_processes needs exactly one non-empty mark or prefix")
+        mode, value = ("exact", mark) if mark is not None else ("prefix", prefix)
+        self.run(["sudo", "-n", "-u", self.agent_user, "-H", "--", "sh", "-c", KILL_SCRIPT, "sh", mode, value])
 
     def remove_leftover(self, path: str) -> None:
         """Delete an earlier attempt's directory (git may have half-removed it already)."""
@@ -350,14 +384,15 @@ class AgentSteps:
 
     def run_test(self, clone: str, worktree: str, number: int, test: str) -> Tuple[int, str]:
         """Re-run the test ourselves on a clean checkout of the commit (as the agent user)."""
-        self.kill_agent_processes()
+        self.kill_agent_processes(prefix=self.issue_prefix(number))
         verify = worktree + ".verify"  # no leftover processes may write here now
         self.remove_leftover(verify)
         os.makedirs(verify)
         self.run(["git", "--git-dir", os.path.join(clone, ".git", "worktrees", "issue-%d" % number),
                   "--work-tree", verify] + SAFE_GIT + ["checkout", "-f", "HEAD", "--", "."])
         try:
-            return 0, self.run(self.as_agent(verify, [test, str(TEST_TIMEOUT)], login=False),
+            mark = new_mark(self.slug, number, "test")
+            return 0, self.run(self.as_agent(verify, [test, str(TEST_TIMEOUT)], mark, login=False),
                                timeout=TEST_TIMEOUT + 60)
         except CommandError as error:
             return error.code, error.output

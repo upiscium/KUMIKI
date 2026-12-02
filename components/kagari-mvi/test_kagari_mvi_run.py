@@ -73,8 +73,8 @@ class RunOnceTest(unittest.TestCase):
         self.assertNotIn("Edit", allow)
         self.assertTrue(any(rule.startswith("Write(//") and rule.endswith("/wt/o__r/issue-7/**/.claude/**)")
                             for rule in deny))
-        # kill -1 must be the direct child of sudo: no timeout/env wrapper it would also kill.
-        self.assertEqual(kill, ["sudo", "-n", "-u", "kagari-agent", "-H", "--", "sh", "-c", "kill -KILL -1; true"])
+        self.assertEqual(kill, ["sudo", "-n", "-u", "kagari-agent", "-H", "--", "sh", "-c", ex.KILL_SCRIPT,
+                                "sh", "prefix", "o__r:7:"])
         self.assertNotIn("-lc", test)  # no login shell: agent-written ~/.profile is ignored
         self.assertTrue(test[-3].endswith("/wt/o__r/issue-7.verify"))
         self.assertEqual(test[-2:], ["python3 -m unittest", str(ex.TEST_TIMEOUT)])
@@ -285,7 +285,7 @@ class RunOnceTest(unittest.TestCase):
             self.assertIn("sudo -n -u kagari-agent -H -- find %s/%s -user kagari-agent -type d "
                           "-exec chmod u+rwx,g+rwx {} ;" % (wt, name), joined)
         self.assertFalse(any("worktree remove" in j for j in joined))
-        kill = "sudo -n -u kagari-agent -H -- sh -c kill -KILL -1; true"  # before deleting issue-7
+        kill = "sudo -n -u kagari-agent -H -- sh -c %s sh prefix o__r:7:" % ex.KILL_SCRIPT  # before deleting issue-7
         self.assertLess(joined.index(kill), joined.index(next(j for j in joined if " find %s/issue-7 " % wt in j)))
 
     def test_leftover_reopen_reaches_dirs_the_agent_cannot_read(self):
