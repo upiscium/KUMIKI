@@ -85,6 +85,9 @@ AGENT_RULES = """You implement exactly one GitHub Issue for the KAGARI MVI worke
   `status: BLOCKED: HUMAN_DECISION: <the choice and why>` when a requirement, design, trade-off
   or scope choice is needed; `status: BLOCKED: OPERATIONAL: <why>` for a problem with the environment,
   credentials or an external service.
+  After the reason, write the options one per line, as `- A: <option>` and `- B: <option>` (two or more;
+  if there is only one, write none). Write the recommendation on its own separate line as
+  `Recommend: <A or B and why>`.
 """
 
 
