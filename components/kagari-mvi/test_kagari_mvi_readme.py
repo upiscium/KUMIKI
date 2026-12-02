@@ -36,6 +36,12 @@ class ReadmeDuplicateTest(unittest.TestCase):
         for word in ("並列", "Ask", "Draft に戻さない", "env -S", "command -v"):
             self.assertIn(word, sec)
 
+    def test_readme_describes_the_issue_lock(self):
+        with open(README, encoding="utf-8") as f:
+            text = f.read()
+        for word in ("locks/<owner>__<repo>/issue-<番号>.lock", "LOCK_EX | LOCK_NB", "0700", "kill -9"):
+            self.assertIn(word, text)
+
     def test_detects_duplicate(self):
         self.assertEqual(duplicate_bullets("- a\n  - x\n  - x\n"), ["  - x"])
         self.assertEqual(duplicate_bullets("- a\n- a\n"), ["- a"])

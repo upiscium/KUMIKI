@@ -1,0 +1,84 @@
+"""Per-Issue host-local locks (#436 stage 2): one Issue is handled by one process at a time.
+
+`<workdir>/locks/<owner>__<repo>/issue-<N>.lock`, taken with flock(LOCK_EX | LOCK_NB). The OS drops
+the lock when the process dies, so a crash never leaves an Issue unobtainable. This excludes only on
+this host; the label stays the source of truth on GitHub. The directories are owned by the runner
+(0700), out of the agent's sight. Nothing but the repository slug and the Issue number is in a path.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import re
+from typing import Any, Callable, Dict, Iterator, List, Optional
+
+SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def lock_path(workdir: str, slug: str, number: int) -> str:
+    """The lock file of one Issue; refuses a slug that could leave `<workdir>/locks`."""
+    if not SLUG.match(slug) or isinstance(number, bool) or not isinstance(number, int):
+        raise ValueError("unsafe lock name: %r #%r" % (slug, number))
+    return os.path.join(workdir, "locks", slug, "issue-%d.lock" % number)
+
+
+def ensure_private_dirs(path: str) -> None:
+    locks = os.path.dirname(os.path.dirname(path))
+    for folder in (locks, os.path.dirname(path)):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        if os.stat(folder).st_mode & 0o7777 != 0o700:
+            os.chmod(folder, 0o700)
+    if os.path.commonpath([os.path.realpath(path), os.path.realpath(locks)]) != os.path.realpath(locks):
+        raise ValueError("lock path escapes the locks directory: %s" % path)
+
+
+def acquire(workdir: str, slug: str, number: int, log: Callable[[str], None]) -> Optional[int]:
+    """The open descriptor holding the lock, or None at once when another process holds it."""
+    path = lock_path(workdir, slug, number)
+    ensure_private_dirs(path)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        log("#%d is locked by another process: %s" % (number, path))
+        return None
+    log("#%d lock acquired: %s" % (number, path))
+    return descriptor
+
+
+def release(descriptor: int, number: int, path: str, log: Callable[[str], None]) -> None:
+    os.close(descriptor)  # closing releases the lock
+    log("#%d lock released: %s" % (number, path))
+
+
+@contextlib.contextmanager
+def held(workdir: str, slug: str, number: int, log: Callable[[str], None]) -> Iterator[bool]:
+    """Yields whether the lock was taken; the lock is kept until the block ends, even by an exception."""
+    descriptor = acquire(workdir, slug, number, log)
+    try:
+        yield descriptor is not None
+    finally:
+        if descriptor is not None:
+            release(descriptor, number, lock_path(workdir, slug, number), log)
+
+
+def pick_locked(stack: contextlib.ExitStack, workdir: str, slug: str, issues: List[Dict[str, Any]],
+                log: Callable[[str], None]) -> Optional[Dict[str, Any]]:
+    """The oldest Issue whose lock could be taken (held until `stack` closes), or None."""
+    for issue in sorted(issues, key=lambda i: (i["created_at"], i["number"])):
+        descriptor = acquire(workdir, slug, issue["number"], log)
+        if descriptor is not None:
+            stack.callback(release, descriptor, issue["number"], lock_path(workdir, slug, issue["number"]), log)
+            return issue
+    return None
+
+
+def shared_dir(workdir: str, slug: str, name: str) -> str:
+    """<workdir>/wt/<owner>__<repo>/<name>; the parent is shared like wt (setgid, sticky)."""
+    parent = os.path.join(workdir, "wt", slug)
+    os.makedirs(parent, exist_ok=True)
+    if os.stat(parent).st_mode & 0o7777 != 0o3770:  # chmod only when needed: owner-only call
+        os.chmod(parent, 0o3770)
+    return os.path.join(parent, name)

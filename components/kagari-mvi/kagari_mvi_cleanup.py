@@ -12,6 +12,7 @@ import re
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
+import kagari_mvi_lock as lock
 from kagari_mvi_exec import SAFE_GIT, CommandError
 
 LEFTOVER = re.compile(r"^issue-(\d+)(?:\.verify|\.review)?$")
@@ -34,11 +35,14 @@ class CleanupSteps:
         for number in numbers:
             branch = "kagari/issue-%d" % number
             try:
-                reason = self.keep_reason(clone, branch)
-                if reason:
-                    self.log("#%d kept: %s" % (number, reason))
-                    continue
-                self.remove_merged(base, clone, number, branch)
+                with lock.held(workdir, self.slug, number, self.log) as taken:  # a running Issue is not cleaned
+                    if not taken:
+                        continue
+                    reason = self.keep_reason(clone, branch)
+                    if reason:
+                        self.log("#%d kept: %s" % (number, reason))
+                        continue
+                    self.remove_merged(base, clone, number, branch)
             except (CommandError, OSError, ValueError) as error:  # one failure must not stop the rest
                 failed += 1
                 self.log("#%d cleanup failed: %s" % (number, error))

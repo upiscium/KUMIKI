@@ -9,6 +9,7 @@ This file holds the GitHub side; kagari_mvi_exec.py runs the agent, tests and co
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
@@ -30,6 +31,8 @@ from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
+import kagari_mvi_lock as lock
+from kagari_mvi_lock import shared_dir  # noqa: F401
 import kagari_mvi_orientation as orientation
 import kagari_mvi_targets as targets  # noqa: E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -145,10 +148,14 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
         found = self.list_open_labeled(IMPLEMENTED)
         if also is not None and all(i["number"] != also for i in found):
             found = found + [self.api("GET", self.repo_path("/issues/%d" % also))]
-        issue = oldest([i for i in found if is_review_candidate(i)])
-        if issue is None:
-            self.log("no implemented Issue to review")
-            return 0
+        with contextlib.ExitStack() as stack:  # lock kept until the Issue is done
+            issue = lock.pick_locked(stack, workdir, self.slug, list(filter(is_review_candidate, found)), self.log)
+            if issue is None:
+                self.log("no implemented Issue to review (or all are locked)")
+                return 0
+            return self.review_locked(workdir, issue)
+
+    def review_locked(self, workdir: str, issue: Dict[str, Any]) -> int:
         number = issue["number"]
         self.log("reviewing #%d" % number)
         self.add_labels(number, RUNNING)
@@ -233,12 +240,15 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
     def run_once(self, allowed: Sequence[str], workdir: str) -> int:
         self.selected = self.implemented = None
         self.declared, self.used = [], []
-        issue = select_issue(self.list_open_approved())
-        if issue is None:
-            self.log("no approved Issue to process")
-            return 0
-        number = issue["number"]
-        self.selected = number
+        with contextlib.ExitStack() as stack:  # lock kept until the Issue is done
+            issue = lock.pick_locked(stack, workdir, self.slug, list(filter(is_candidate, self.list_open_approved())), self.log)
+            if issue is None:
+                self.log("no approved Issue to process (or all are locked)")
+                return 0
+            return self.run_locked(allowed, workdir, issue)
+
+    def run_locked(self, allowed: Sequence[str], workdir: str, issue: Dict[str, Any]) -> int:
+        number = self.selected = issue["number"]
         self.log("selected #%d" % number)
         # The label search lags (#535, #537): read the Issue directly before touching anything.
         if not is_candidate(self.api("GET", self.repo_path("/issues/%d" % number)) or {}):
@@ -386,15 +396,6 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
             "title": issue["title"], "head": branch_name(number), "base": base,
             "body": body, "draft": True,
         })
-
-
-def shared_dir(workdir: str, slug: str, name: str) -> str:
-    """<workdir>/wt/<owner>__<repo>/<name>; the parent is shared like wt (setgid, sticky)."""
-    parent = os.path.join(workdir, "wt", slug)
-    os.makedirs(parent, exist_ok=True)
-    if os.stat(parent).st_mode & 0o7777 != 0o3770:  # chmod only when needed: owner-only call
-        os.chmod(parent, 0o3770)
-    return os.path.join(parent, name)
 
 
 def branch_name(number: int) -> str:
