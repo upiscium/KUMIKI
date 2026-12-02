@@ -10,7 +10,7 @@ ADR-0007 の MVI 経路で動く worker です。承認された Issue を 1 件
   - `kagari-runner`（GitHub の資格情報を持つ）が worker を動かします。
   - `kagari-agent`（Claude の資格情報だけを持つ）が、Claude とテストコマンドを動かします。
   - git の commit と push は `kagari-runner` が行います。
-- **1 つのホストに 1 つの KAGARI**：複数のリポジトリを、同じホストの 1 つの KAGARI で扱います。worktree・レビュー用の checkout・記録は `<workdir>/wt/<owner>__<repo>/`・`<workdir>/logs/<owner>__<repo>/` のようにリポジトリごとに分けるので、別のリポジトリに同じ番号の Issue があってもぶつかりません。ただし、`run-once`・`review-once`・`cleanup-once` は、同じホストで同時に動かさないでください。テストの前に `kagari-agent` のプロセスをすべて止めるので、もう一方の実行を止めてしまいます（リポジトリを順に回す 1 つの timer で動かす）。
+- **1 つのホストに 1 つの KAGARI**：複数のリポジトリを、同じホストの 1 つの KAGARI で扱います。worktree・レビュー用の checkout・記録は `<workdir>/wt/<owner>__<repo>/`・`<workdir>/logs/<owner>__<repo>/` のようにリポジトリごとに分けるので、別のリポジトリに同じ番号の Issue があってもぶつかりません。同時に処理する数は 1 のままです（#584 は数を変えません）。`run-once`・`review-once`・`cleanup-once` は、これまでどおり 1 つの timer から順に動かしてください（リポジトリを順に回す）。止める範囲は、その Issue の実行のプロセスに絞りました（下の「実行ごとの目印」）。
   - **古い置き場所からの移行**：この変更より前に作った `<workdir>/wt/issue-N` の worktree は、clone に登録されたまま残ります。残っていると、同じ番号の Issue を処理するときに新しい場所で worktree を作れず、止まります。移行するときに、リポジトリごとに一度だけ消してください（`kagari-runner` として、`for w in /srv/kagari/wt/issue-*; do git -C /srv/kagari/repos/O__R worktree remove --force "$w"; done; git -C /srv/kagari/repos/O__R worktree prune`。消えずに残ったディレクトリは `rm -rf` してから `prune` する）。
 - **実行環境の前提**：同じホスト上の OS のユーザー分離（上の 2 ユーザー）だけです。2 つのユーザーは KAGARI 専用にしてください。LXC は MVI の実機確認に使った環境で、必須ではありません（ADR-0009 D2）。
 
@@ -163,7 +163,7 @@ sudo -n -u kagari-agent -H -- sh -lc 'command -v claude && claude --version'
 ```
 
 - `sudo` の権限は、`kagari-agent` として実行することに限ります。`kagari-agent` は `kagari-runner` より弱いユーザーです。
-- テストを実行する前に、worker は `kagari-agent` のプロセスをすべて止めます。前回の実行で残ったプロセスが、テストの結果を書き換えないようにするためです。そのため、`kagari-agent` で対話的な作業（`/login` など）をしているときは、`run-once` と `review-once` を動かさないでください。`run-once` と `review-once` は、どの組み合わせでも同時に動かさず、1 つの timer から順に呼んでください。
+- **実行ごとの目印（#584）**：worker が `kagari-agent` として起動するプロセス（Claude の実装・レビュー・テスト）には、環境変数 `KAGARI_RUN=<リポジトリの slug>:<Issue 番号>:<段階>:<乱数>` が付きます（段階は `agent`・`review`・`test`。乱数は起動ごとに新しく作ります）。テストの前、レビューの前、失敗した実行の後、`cleanup-once` の worktree 削除の前に、worker は、その Issue の目印（`<slug>:<Issue 番号>:` で始まるもの）を持つプロセスだけを止めます。前回の実行で残ったプロセスが、結果を書き換えないようにするためです。止める処理は `sudo -n -u kagari-agent -H -- sh -c <固定のスクリプト>` で、`kagari-agent` 自身のプロセスの `/proc/<pid>/environ` を調べ、目印が一致するものだけを `kill -9` します（`setsid` で抜けた孫も止まります。目印はスクリプトの引数で渡すので、シェルには展開されません）。目印の無いプロセス（`kagari-agent` で対話的に動かしている `/login` など）、別の Issue・別のリポジトリのプロセスは止めません。「すべて止める」呼び出しはありません。弱点：agent が環境を消す、または `env -i` で起動すると、目印が外れて止められません（悪意のある agent は脅威の範囲外：ADR-0009 D1）。cgroup（`systemd-run --scope`）は、このホストでは `kagari-agent` から使えないので使いません。
 - テストは、ログインシェルを使わずに、sudo の `secure_path` で実行します。テストで使うコマンドは、`secure_path`（たとえば `/usr/bin`）に置くか、絶対パスで書いてください。
 - `claude` が見つからない場合は、`kagari-agent` の `~/.profile` で PATH を通すか、`run-once` に `--claude /絶対パス` を渡してください。
 - I-1 のときに作った `/srv/kagari` が残っている場合は、`sudo rm -rf /srv/kagari` で消してから作り直してください。中にあるのはテストの状態だけです。
@@ -358,7 +358,7 @@ WantedBy=timers.target
 - **`TimeoutStartSec=3h`**：1 つのリポジトリの最悪は、`run-once` が約 1 時間（`AGENT_TIMEOUT`）とテストが約 30 分（`TEST_TIMEOUT`）、`review-once` が約 1 時間、`cleanup-once` が数分です。この値が、全部の `ExecStart=` の合計に掛かるのか、それぞれに掛かるのかは、**未確認**です。合計に掛かる場合に備えて、1 つのリポジトリで 3 時間にしています。リポジトリを増やすときは、増やした数に合わせて延ばしてください。`work-once` は 1 回の service で最大 3 件（`--max-issues`）を処理するので、最悪の実行時間は、件数に比例して伸びます（1 件が最悪で約 2.5 時間なら、3 件で約 7.5 時間）。ただし、実測では 1 件が数分で終わるので、通常は 3 時間に収まります。最悪まで備えるなら、`TimeoutStartSec` を件数に合わせて延ばすか、`--max-issues` を減らしてください（この Issue では 3h のままにしました。実機の最悪値は**未確認**です）。`Type=oneshot` の既定は無制限なので、この値を超えると systemd が service を止めます。worker が止められたときにラベルを戻す処理が無ければ、処理中の Issue に `kagari:running` が残り、自動では復旧しません（「既知の限界」の「止まった Issue」と同じ状態です。この挙動は未確認）。
 - **順に呼ぶこと**：1 つの `Type=oneshot` の service に `ExecStart=` を並べると、前のものが終わってから次が始まります。`OnUnitInactiveSec` は、service が終わってから次の起動までの間隔なので、systemd の仕様上は実行が重ならない想定です（実機では**未確認**）。`run-once` は、最も古い承認の Issue を 1 件だけ処理します。生成する service は、`work-once` が `run-once` → `review-once` を、承認済みの Issue が残る限り最大 3 件まで繰り返します（#535。1 件が `blocked` や終了コード 3 で止まったら、そこで終わり、残りは次の周期に回ります。同じ Issue は、1 回の実行の中で 2 度処理しません）。間隔は 10 分を目安にし、利用上限に当たる間は、その間隔で再試行されます。
 - **Issue ごとのロック（#436 段階 2）**：同じホストの `run-once`・`review-once`・`cleanup-once` が、同じ Issue を同時に処理しないよう、Issue ごとに `flock` のロック `<workdir>/locks/<owner>__<repo>/issue-<番号>.lock` を取ります（`kagari-runner` 所有の 0700。`kagari-agent` からは見えません。ファイルは無ければ作ります）。待たずに取り（`LOCK_EX | LOCK_NB`）、取れなければその Issue を飛ばします。`run-once` と `review-once` は、候補を古い順に見て、ロックが取れた最初の 1 件を処理し、`kagari:running` を外すところまで（例外のときも）ロックを持ちます。すべての候補が取れなければ「処理できる Issue なし」で、終了コードは 0 です。`cleanup-once` も Issue ごとにロックを取り、取れない Issue（処理中）は片付けません。取得と解放は、Issue 番号とロックのパスをログに出します。プロセスが異常終了（`kill -9` を含む）すると OS がロックを解放するので、ロックが残って Issue が取れなくなることはありません（`kagari:running` のラベルが残る場合の扱いは変わりません）。ロックはこのホストの中だけの排他で、状態の正本はラベルです。ロックの名前は、`OWNER__REPO`（英数字・`.`・`_`・`-` だけ、先頭は英数字）と Issue 番号だけで、それ以外は拒否します。同時に処理する数は 1 のままで、`ExecStart=` を並べる構成の動きも変わりません。
-- **複数のリポジトリ**：同じ service に、リポジトリごとに 3 行の `ExecStart=` を並べます。service と timer を分けて同時に動かすことは避けてください。`kagari-agent` のプロセスを止める処理が、もう一方の実行を止めてしまうためです（「1 つのホストに 1 つの KAGARI」）。途中で失敗（1 と 2）すると、後ろのリポジトリは飛ばされます。失敗を無視して先へ進めたいときは `ExecStart=-…` と書けますが、失敗が見えなくなるので、おすすめしません。
+- **複数のリポジトリ**：同じ service に、リポジトリごとに 3 行の `ExecStart=` を並べます。service と timer を分けて同時に動かすことは、この段階では避けてください（同時に処理する数は 1 のままです。「1 つのホストに 1 つの KAGARI」）。途中で失敗（1 と 2）すると、後ろのリポジトリは飛ばされます。失敗を無視して先へ進めたいときは `ExecStart=-…` と書けますが、失敗が見えなくなるので、おすすめしません。
 - **ログインの期限**：`sudo -u kagari-agent -H claude auth status` の `loginExpiresAt` が、`kagari-agent` の Claude のログインの期限です。期限の前に再ログインしてください（ADR-0009 追補 2026-11-18）。`claudeAiOauth` の期限は 2 つあります。`expiresAt` はアクセストークンの期限で、短命（数時間）ですが、使うたびに更新用トークンで自動的に更新されます。`refreshTokenExpiresAt` が更新用トークンの期限で、ログイン自体の期限（約 3 週間）です。`status` は `refreshTokenExpiresAt` で判定し、有効なら期限の日付を表示し、7 日以内なら警告し、過ぎていれば expired と表示します。`refreshTokenExpiresAt` が無い資格情報では、ログインの期限は不明です。`status` は期限切れや「あと N 日」の警告を出さず、「expiry unknown」と表示します（`expiresAt` の日付はアクセストークンの期限として添えるだけで、ログインの期限ではありません）。日付の値だけを読み、トークンの中身は読みません。
 - **導入**：先に、`WorkingDirectory=` の KUMIKI の checkout（`git clone` して `main` に合わせたもの）を `/opt/kagari/kumiki`（`kagari-runner` の home ではない）に用意します。次に、2 つのファイルを置いたら、`systemctl daemon-reload` の後に、`systemctl enable --now kagari-mvi.timer` で、初回の有効化と開始を行います。
 - **再ログインの手順**：(1) `systemctl stop kagari-mvi.timer`（先に timer を止めて、新しい実行が始まらないようにする。実行中の service は止まりません）。(2) `systemctl is-active kagari-mvi.service` を、`inactive` か `failed` になるまで繰り返し確かめる（この 1 回のコマンドは待ってくれず、その時点の状態を返すだけです。実行中は `activating`）。(3) `kagari-agent` で再ログインする（コマンドは**未確認**です。対話の `claude` で `/login`、または `claude auth login` のどちらかです。2026-12-09 の期限の前に実際に再ログインして確かめ、確かめたら、ここを書き直します）。(4) `sudo -u kagari-agent -H claude auth status` で、期限が延びたことを確かめる。(5) `systemctl start kagari-mvi.timer`（初回の `enable` は済んでいるので、`start` だけで戻ります）。実行の途中で `systemctl stop kagari-mvi.service` をしたり、ホストを再起動したりすると、`kagari:running` が残り、自動では復旧しません（「既知の限界」）。
@@ -399,7 +399,7 @@ WantedBy=timers.target
      - `--permission-prompts none` を付け、承認が必要な操作は自動で拒否します。
      - `--bare` は付けません。将来、`CLAUDE_CODE_OAUTH_TOKEN` に切り替えられるようにするためです。
      - 環境変数 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` を設定します。
-     - 規則は `--append-system-prompt` で渡します。内容は「Issue の範囲だけを実装する」「commit はしない」「`status:` の行の直前に、テストごとの目的を申告する」「最後に `status: COMPLETED` または `status: BLOCKED: 理由` を出力する」です。申告の形は、`tests:` の下に 1 テスト 1 行で `- <テストの名前>: <何を保証する目的か> (AC<n>)`、続けて `untested: <テストで確かめていないこと、無ければ none>` です（#453）。字下げした文章の後に続く箇条書きは、申告と関係が無くても `untested:` の項目として取ります（見分けられないため）。`tests:` の一覧では、番号が 3 桁以上の行（`100. ...`）を、項目としても、前の項目の続きとしても取りません。`untested:` の一覧で、略語の点（`e.g.`・`i.e.`・`etc.`・`vs.`・`cf.`）で終わる項目は、文の途中とみなし、次の字下げした行をつなげます（実際に文末でも、つながります）。テストで確かめられない受入条件（変わったファイルの範囲など）は、`untested:` に `AC<n>: <テストでは確かめようがない理由>` と書き（複数なら箇条書き）、レビュアーが差分で確かめます。テストで確かめられる受入条件には、テストが要ります（#478）。
+     - 規則は `--append-system-prompt` で渡します。内容は「Issue の範囲だけを実装する」「commit はしない」「`status:` の行の直前に、テストごとの目的を申告する」「最後に `status: COMPLETED` または `status: BLOCKED: 理由` を出力する」です。`HUMAN_DECISION` で止まるときは、理由の後に、選択肢を 1 行 1 件の `- A: <内容>`・`- B: <内容>`（2 つ以上。1 つなら書かない）で、推奨を別の行の `Recommend: <A または B と理由>` で書くよう指定します（#581。承認依頼はこの行を選択肢・推奨として取ります。守らなければ、これまでどおり選択肢は「作らない」、推奨は「無し」です。`Recommend:` は強制しません）。申告の形は、`tests:` の下に 1 テスト 1 行で `- <テストの名前>: <何を保証する目的か> (AC<n>)`、続けて `untested: <テストで確かめていないこと、無ければ none>` です（#453）。字下げした文章の後に続く箇条書きは、申告と関係が無くても `untested:` の項目として取ります（見分けられないため）。`tests:` の一覧では、番号が 3 桁以上の行（`100. ...`）を、項目としても、前の項目の続きとしても取りません。`untested:` の一覧で、略語の点（`e.g.`・`i.e.`・`etc.`・`vs.`・`cf.`）で終わる項目は、文の途中とみなし、次の字下げした行をつなげます（実際に文末でも、つながります）。テストで確かめられない受入条件（変わったファイルの範囲など）は、`untested:` に `AC<n>: <テストでは確かめようがない理由>` と書き（複数なら箇条書き）、レビュアーが差分で確かめます。テストで確かめられる受入条件には、テストが要ります（#478）。
      - Bash は原則として許可します（User 判断 2026-11-11）。ビルド、lint、テストなどを自由に実行できます。Bash は `kagari-agent` として動き、GitHub の資格情報を持たないので、安全の境界は OS のユーザー分離に置きます。
      - 拒否する操作：ネットワークや資格情報に関わるコマンド（`curl` `wget` `gh` `git push` `git remote` `ssh` `scp` `sudo` `su` `nc` `ncat` `socat` `telnet`）と、`Agent` `WebFetch` `WebSearch` `NotebookEdit` です。これは誤操作を防ぐためのもので、境界ではありません。
      - `Edit` と `Write` は worktree の中に限ります。headless なので、許可されていない操作は確認を待たずに拒否されます。
@@ -413,7 +413,7 @@ WantedBy=timers.target
    - 保護するファイルが変わっていて、Issue の `### 変更する保護ファイル` に書かれていない場合は、commit を worktree に残したまま、push も PR の作成もせずに `blocked` にします。コメントには、そのファイルを列挙します。保護するのは、どの階層にある `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.claude/` と、リポジトリ直下の `.github/workflows/` です。
    - Issue で許した保護ファイルが変わった場合は、push し、PR のテスト結果のコメントにそのファイルを列挙します。merge するときに確かめてください。
 7. **テストを実行し直す**（段階 `test`）：合否を決めるのは、この結果だけです。Claude の自己申告では決めません。
-   - まず、`kagari-agent` のプロセスをすべて止めます。
+   - まず、その Issue の目印を持つ `kagari-agent` のプロセスを止めます。
    - 次に、commit した内容だけを `<workdir>/wt/<owner>__<repo>/issue-N.verify` に checkout します。
    - そのうえで、runner が `kagari-agent` としてテストコマンドを実行し、終了コードと出力を受け取ります。実行するときは、ログインシェルを使わず、HOME を使い捨てのディレクトリにします。
    - こうすることで、commit に含まれないファイルや、Claude が `~/.profile` などに残した変更は、結果に影響しません。
@@ -436,7 +436,7 @@ WantedBy=timers.target
    - `kagari/issue-N` の open な PR の差分（REST の diff）。200,000 文字を超える部分は切り詰め、残りはファイルを読むよう伝えます。
    - runner が投稿したテスト結果のコメント。認証済みの runner 自身が投稿し、「kagari-mvi: test result recorded by the runner」で始まるものだけを使います。他の人が同じ書き出しで投稿したコメントは使いません。
    - テスト結果には、テストした commit が入っています。その commit がレビューする PR の先頭と違う場合、またはテスト結果が無い場合は、「根拠にしない」という警告を付けて渡します。レビューのコメントにも、そのことを記録します。
-3. **PR の先頭を checkout する**：`kagari-agent` のプロセスを止めます。そのうえで、PR の先頭の commit を `<workdir>/wt/<owner>__<repo>/issue-N.review` に detached worktree として checkout します。
+3. **PR の先頭を checkout する**：その Issue の目印を持つ `kagari-agent` のプロセスを止めます。そのうえで、PR の先頭の commit を `<workdir>/wt/<owner>__<repo>/issue-N.review` に detached worktree として checkout します。
 4. **レビューする**：`kagari-agent` として、新しい `claude -p` を起動します。
    - 使えるツールは `--tools Read,Grep,Glob` だけで、Bash・Edit・Write・Web は存在しません。設定でも拒否します。
    - `--restricted` で、読めるのは checkout の中だけになります。
@@ -470,7 +470,7 @@ WantedBy=timers.target
 
 1. **対象を数える**：`<workdir>/wt/<owner>__<repo>/` にある `issue-N`・`issue-N.verify`・`issue-N.review` と、clone に残っているローカルのブランチ `kagari/issue-N` から、Issue の番号を集めます。
 2. **PR の状態を調べる**：ブランチ `kagari/issue-N` の PR を、open と close の両方から探します。merge 済みの PR があり、open の PR が 1 つも無く、リモートのブランチの先端が merge された PR の head と同じで、ローカルのブランチの先端がその head と同じか祖先である（人間が PR に commit を足してから merge した場合など）場合だけ、次に進みます。祖先かどうかは、PR の head（`pull/N/head`）を fetch してから `git merge-base --is-ancestor` で確かめます。open の PR がある、merge せずに close した、PR が見つからない、merge の後に新しい commit がある（後の実行が push の前に `blocked` で止まり、commit を残した場合など）、のどれかなら、何も消さずに残します。
-3. **消す**：リモートのブランチ（GitHub がまだ消していなければ）、作業ディレクトリ（3 つとも）、clone のローカルのブランチ `kagari/issue-N` の順に消します。作業ディレクトリは、`kagari-agent` のプロセスを止めてから、前回の作業ディレクトリと同じ方法で消します（#448、#456）。ローカルのブランチを最後にするのは、途中で失敗しても、次の実行で手順 1 がその番号を見つけられるようにするためです。ラベルは変えません。
+3. **消す**：リモートのブランチ（GitHub がまだ消していなければ）、作業ディレクトリ（3 つとも）、clone のローカルのブランチ `kagari/issue-N` の順に消します。作業ディレクトリは、その Issue の目印を持つ `kagari-agent` のプロセスを止めてから、前回の作業ディレクトリと同じ方法で消します（#448、#456）。ローカルのブランチを最後にするのは、途中で失敗しても、次の実行で手順 1 がその番号を見つけられるようにするためです。ラベルは変えません。
 4. **結果**：1 件でも失敗したら（GitHub の API の失敗を含む）、残りの Issue も続けて処理したうえで、終了コード 1 で終わります。失敗した Issue は、次の実行でもう一度試します。
 
 ### 既知の限界
@@ -491,7 +491,7 @@ KAGARI が責任を持たないもの（上の「KAGARI が責任を持つこと
 - **読み取り専用のコマンド**：Claude Code は、`uname` のような読み取り専用のコマンドを、許可リストに無くても承認なしで実行します（LXC の #15 で確認）。実行するのは `kagari-agent` なので、GitHub の資格情報には届きません。
 - **Claude の読み取り**：Read・Edit・Write などのファイルツールは、`--restricted` によって worktree の中に限られます。ただし、Bash とテストのコードは `kagari-agent` として何でも読めます。そのため、`kagari-agent` が持つ Claude の資格情報（`~/.claude/.credentials.json`）を worktree にコピーされると、commit されて push されるおそれがあります。public リポジトリでは、merge する前に PR の差分を確認してください。
 - **設定ファイルと git の関連ファイル**：`--restricted` の下では、設定・git・ツール設定のファイルを Edit や Write で書くには承認が必要です。`--permission-prompts none` なので、その操作は自動で拒否されます。そのため、`.gitignore` や `.github/` などを変える Issue では、Claude が Bash で書くか、`BLOCKED` で終わります。保護するファイルを Bash で書いた場合は、commit の段階で止まります。どのファイルが対象になるかは、未確認です。`--restricted` は local の設定ファイルも読まないので、Claude が `.claude/settings.local.json` を書いても権限は広がらないと推測しています（CLI の help の記述による。実機では未確認）。書かれたファイルは PR の差分に入ります。
-- **残るプロセス**：Claude とテストは、sudo の内側で `timeout -k` によって時間を区切ります。テストの前には `kill -1` でプロセスを止めます。ただし、cron・at・`systemd-run --user` で後から起動するプロセスは止められません。そうしたプロセスがテストの最中に `.verify` を書き換えることは、防げていません。
+- **残るプロセス**：Claude とテストは、sudo の内側で `timeout -k` によって時間を区切ります。テストの前には、その Issue の目印を持つプロセスを止めます。ただし、目印の無いプロセスと、環境を消して起動したプロセス、cron・at・`systemd-run --user` で後から起動するプロセスは止められません。そうしたプロセスがテストの最中に `.verify` を書き換えることは、防げていません。
 - **GitHub Actions**：runner が push すると、target リポジトリの `push` / `pull_request` のワークフローが動きます。そのワークフローは、Claude が書いたコードを、GITHUB_TOKEN と secrets を使える状態で実行できます。KAGARI は、`.github/workflows/` の変更は push せずに止めますが、既存のワークフローが Claude のコードを実行することは防ぎません。これは target リポジトリの設定の問題です。secrets があるリポジトリを対象にする場合は、fork からの PR と同じ扱い（secrets を渡さない、承認してから実行する）になるよう、ワークフローを設定してください。
 - **worktree の先取り**：`kagari-agent` は `wt/<owner>__<repo>/` に書き込めるので、ほかの Issue の worktree の場所に、先にディレクトリを作れます。その Issue は処理するときに `blocked` になります。レビュー用の `issue-N.review` も同じです。これは処理を止めるだけで、権限の昇格にはつながりません。
 - **レビューの独立性**：既定のレビュアーは、実装者と同じモデル系統です（ADR-0007 D6）。`--reviewer tsumgi` では別系統になりますが、ファイルを読めず、大きな PR はレビューできません。受入条件と差分は Issue と PR から取るので、その文面でレビュアーを誘導することもできます。レビューの結果は参考として扱い、merge は User が判断してください。

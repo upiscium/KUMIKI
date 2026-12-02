@@ -226,7 +226,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
     def prepare_review_dir(self, workdir: str, number: int, head: str) -> str:
         clone = os.path.join(workdir, "repos", self.slug)
         review_dir = shared_dir(workdir, self.slug, "issue-%d.review" % number)
-        self.kill_agent_processes()  # nothing left over may write into the review checkout
+        self.kill_agent_processes(prefix=self.issue_prefix(number))  # nothing left over may write into the review checkout
         self.run(["git", "-C", clone] + SAFE_GIT + ["fetch", "--prune", "origin"])
         if os.path.exists(review_dir):
             self.remove_leftover(review_dir)
@@ -381,7 +381,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
             self.log("deleted the orphaned remote branch %s" % branch_name(number))
         if os.path.exists(worktree):
             # Leftover from an earlier attempt on this Issue: the worker owns it.
-            self.kill_agent_processes()  # a failed run may leave processes writing here
+            self.kill_agent_processes(prefix=self.issue_prefix(number))  # a failed run may leave processes writing here
             self.remove_leftover(worktree)
         self.run(["git", "-C", clone, "worktree", "prune"])
         self.run(["git", "-C", clone] + SAFE_GIT + ["worktree", "add", "-B", branch_name(number),
