@@ -376,6 +376,10 @@ REVIEW_RULES = """You are an independent reviewer of one pull request (KAGARI MV
   reasonably check it (e.g. which files changed), and you judged it PASS from the diff and
   files. FAIL if a purpose does not match, a criterion a test could check has no test, or a
   criterion has neither. UNKNOWN if there is no declaration or you cannot tell.
+- Then two lines for the human who decides the merge (your own judgment, not a source of truth):
+  SUMMARY: <what the added or changed logic does, 1-3 sentences>
+  DEVIATION: <what the PR added, left out, or decided without instruction, against the Issue's
+  purpose; write 無し if nothing>
 - If the prompt has "Decided" and "Delegated decisions" lists (from the Issue body only), add
   one more line: DELEGATION: IN|OUT|UNKNOWN — <reason>
   IN only if every judgment the PR makes is of a kind listed under Delegated decisions, breaks
