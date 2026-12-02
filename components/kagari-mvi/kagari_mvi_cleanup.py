@@ -95,7 +95,7 @@ class CleanupSteps:
     def remove_merged(self, base: str, clone: str, number: int, branch: str) -> None:
         if self.remote_tip(branch):  # GitHub may have deleted it on merge
             self.api("DELETE", self.repo_path("/git/refs/heads/" + urllib.parse.quote(branch, safe="/")))
-        self.kill_agent_processes()  # nothing may keep writing into the directories
+        self.kill_agent_processes(prefix=self.issue_prefix(number))  # nothing may keep writing into the directories
         for suffix in SUFFIXES:
             path = os.path.join(base, "issue-%d%s" % (number, suffix))
             if os.path.lexists(path):
