@@ -30,6 +30,7 @@ from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
+import kagari_mvi_orientation as orientation
 import kagari_mvi_targets as targets  # noqa: E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
 from kagari_mvi_state import (APPROVED, BLOCKED, EXCLUDED, IMPLEMENTED, LABELS, REVIEWED, RUNNING,  # noqa: F401
@@ -423,6 +424,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
                              help="user that runs Claude and tests")
         command.add_argument("--claude", default="claude", help="claude executable for the agent user")
         command.add_argument("--agent-config-dir", help="CLAUDE_CONFIG_DIR for the agent (testing only)")
+    orient = sub.add_parser("orientation-once", help="read-only report and snapshot of where the repository stands")
+    orient.add_argument("--repo", required=True, help="OWNER/REPO")
+    orient.add_argument("--out-dir", default=orientation.DEFAULT_DIR, help="where the report and snapshot go")
+    orient.add_argument("--plan-issue", type=int, action="append", default=[],
+                        help="Issue whose checklist is the plan (repeat); none: phase is UNKNOWN")
     register = sub.add_parser("register", help="add OWNER/REPO to the host's target list and create its labels")
     register.add_argument("target", metavar="OWNER/REPO")
     register.add_argument("--allow-actor", action="append", help="login allowed to approve (default: OWNER)")
@@ -468,6 +474,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             created = worker.ensure_labels()
             print("created: %s" % (", ".join(created) if created else "(none)"))
             return 0
+        if args.command == "orientation-once":
+            return orientation.orientation_once(Worker(args.repo), args.out_dir, args.plan_issue)
         worker = Worker(args.repo, agent_user=args.agent_user, claude=args.claude,
                         agent_config_dir=args.agent_config_dir, reviewer=getattr(args, "reviewer", "claude"))
         if args.command == "review-once":
