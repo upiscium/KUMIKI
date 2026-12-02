@@ -155,6 +155,28 @@ class HumanDecisionRequestTest(RunOnceTest):
         self.assertIn("B", text.split("### 推奨")[1])
         self.assertIn("> - Merge の自動化", text)
 
+    def test_rules_ask_for_option_lines_and_a_separate_recommend_line(self):  # AC1
+        import kagari_mvi_exec as ex
+        for part in ("`- A: <option>`", "`- B: <option>`", "one per line", "`Recommend: <A or B and why>`",
+                     "separate line"):
+            self.assertIn(part, ex.AGENT_RULES)
+
+    def test_reason_in_the_ruled_format_gives_two_options_and_a_recommendation(self):  # AC2
+        reason = "Count runs of spaces?\n- A: one separator\n- B: empty words\nRecommend: A, simpler"
+        self.assertEqual(rq.option_lines(reason), ["- A: one separator", "- B: empty words"])
+        text = rq.decision_request(7, "claude", reason, mvi_body(), None, None)
+        self.assertIn("- A: one separator", text)
+        self.assertIn("- B: empty words", text)
+        self.assertIn("A, simpler", text.split("### 推奨")[1])
+        self.assertNotIn("作らない（選択肢が 2 つ以上は確認できなかった）", text)
+
+    def test_one_line_reason_still_makes_no_options_and_no_recommendation(self):  # AC3
+        reason = 'Should whitespace be one separator (A: "a  b" gives 2) or empty words (B: 3)? Recommend A.'
+        self.assertEqual(rq.option_lines(reason), [])
+        text = rq.decision_request(7, "claude", reason, mvi_body(), None, None)
+        self.assertIn("作らない（選択肢が 2 つ以上は確認できなかった）", text)
+        self.assertIn("推奨（エージェントの報告に無い。runner は推奨しない）", text)
+
     def test_unreadable_context_is_written_as_unconfirmed(self):  # AC5
         text = rq.decision_request(7, "start", "x", None, None, "CommandError")
         self.assertIn("Issue・PR を読めなかった（CommandError）", text)
