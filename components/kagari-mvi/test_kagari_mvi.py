@@ -59,7 +59,8 @@ class ActorTest(unittest.TestCase):
             ("GET", "repos/o/r/issues?"): [issue(4, [mvi.APPROVED])],
             ("GET", "repos/o/r/issues/4/timeline"): [labeled("someone")],
         })
-        code = mvi.Worker("o/r", run=runner, log=lambda _: None).run_once(["upiscium"], "/nonexistent")
+        with tempfile.TemporaryDirectory() as workdir:  # the lock directory is made under it
+            code = mvi.Worker("o/r", run=runner, log=lambda _: None).run_once(["upiscium"], workdir)
         self.assertEqual(code, 0)
         self.assertEqual(runner.added_labels(), [mvi.BLOCKED])
         comments = runner.api_calls("POST", "repos/o/r/issues/4/comments")
@@ -74,7 +75,8 @@ class ActorTest(unittest.TestCase):
             ("GET", "repos/o/r/issues/4/timeline"): [labeled("upiscium", at="2026-11-14T01:00:00Z")],
             ("POST", "graphql"): edited("2026-11-14T01:00:05Z"),
         })
-        code = mvi.Worker("o/r", run=runner, log=lambda _: None).run_once(["upiscium"], "/nonexistent")
+        with tempfile.TemporaryDirectory() as workdir:  # the lock directory is made under it
+            code = mvi.Worker("o/r", run=runner, log=lambda _: None).run_once(["upiscium"], workdir)
         self.assertEqual(code, 0)
         self.assertEqual(runner.added_labels(), [mvi.BLOCKED])
         self.assertIn("edited after", runner.api_calls("POST", "repos/o/r/issues/4/comments")[0]["body"])

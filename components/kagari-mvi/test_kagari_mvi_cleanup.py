@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import kagari_mvi as mvi  # noqa: E402
 import kagari_mvi_exec as ex  # noqa: E402
+import kagari_mvi_lock as lock  # noqa: E402
 from kagari_mvi_testkit import REVIEW_BODY, FakeRunner, issue, stream  # noqa: E402
 
 PASSING = "AC1: PASS — greet.py:1\nAC2: PASS — test_greet.py:3\nTESTS: PASS — test_greet checks AC1"
@@ -97,7 +98,7 @@ def merged(sha):
 
 
 class CleanupTest(unittest.TestCase):
-    def cleanup(self, pulls, remote=("refs/heads/kagari/issue-7", "m7"), local="m7", dirs=None, fail=None):
+    def cleanup(self, pulls, remote=("refs/heads/kagari/issue-7", "m7"), local="m7", dirs=None, fail=None, locked=()):
         routes = {("GET", "repos/o/r/pulls?state=all&head=o%%3Akagari%%2Fissue-%d&" % n): pulls.get(n, [])
                   for n in (7, 8, 9)}
         refs = [{"ref": remote[0], "object": {"sha": remote[1]}}] if remote else []
@@ -113,6 +114,8 @@ class CleanupTest(unittest.TestCase):
                 if dirs is None else dirs:
             os.makedirs(os.path.join(wt, name))
         os.makedirs(os.path.join(workdir, "repos", "o__r", ".git"))
+        for number in locked:  # another process holds these Issues (a real flock)
+            self.addCleanup(os.close, lock.acquire(workdir, "o__r", number, lambda _: None))
         code = mvi.Worker("o/r", run=runner, log=lambda _: None).cleanup_once(workdir)
         joined = [" ".join(args) for args, _, _ in runner.calls]
         deleted = [args[6] for args, _, _ in runner.calls if args[:2] == ["gh", "api"] and args[3] == "DELETE"]
@@ -126,6 +129,12 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual([j for j in joined if "branch -D" in j][0].split()[-1], "kagari/issue-7")
         self.assertEqual(len([j for j in joined if "branch -D" in j]), 1)
         self.assertEqual(deleted, ["repos/o/r/git/refs/heads/kagari/issue-7"])
+
+    def test_an_issue_locked_by_another_process_is_skipped(self):
+        code, left, joined, deleted = self.cleanup({7: merged("m7")}, locked=(7,))
+        self.assertEqual(code, 0)
+        self.assertEqual(left, ["issue-7", "issue-7.review", "issue-7.verify", "issue-8", "issue-9.review", "notes"])
+        self.assertEqual((deleted, [j for j in joined if "branch -D" in j]), ([], []))
 
     def test_kept_when_open_or_newer_than_the_merged_head(self):
         for kwargs in ({"pulls": {7: merged("m7") + [{"number": 71, "state": "open"}]}},

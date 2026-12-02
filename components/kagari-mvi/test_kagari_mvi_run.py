@@ -386,7 +386,7 @@ class RunOnceTest(unittest.TestCase):
 
     def test_existing_pr_is_not_duplicated_nor_marked_implemented(self):
         runner = FakeRunner(self.routes(existing_pr={"number": 70, "html_url": "u"}))
-        self.assertEqual(self.run_worker(runner, "/nonexistent"), 1)
+        self.assertEqual(self.run_worker(runner), 1)
         self.assertEqual(runner.api_calls("POST", "repos/o/r/pulls"), [])
         self.assertFalse(any(args[0] in ("git", "sudo") for args, _, _ in runner.calls))
         self.assertEqual(runner.added_labels(), [mvi.RUNNING, mvi.BLOCKED])
@@ -394,7 +394,7 @@ class RunOnceTest(unittest.TestCase):
 
     def test_no_candidate_is_a_noop(self):
         runner = FakeRunner({("GET", "repos/o/r/issues?"): [issue(1, [mvi.APPROVED, mvi.BLOCKED])]})
-        self.assertEqual(self.run_worker(runner, "/nonexistent"), 0)
+        self.assertEqual(self.run_worker(runner), 0)
         self.assertEqual(len(runner.calls), 1)
 
 
