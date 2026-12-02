@@ -18,7 +18,7 @@ from kagari_mvi_classify import HUMAN_DECISION, OPERATIONAL, TECHNICAL, UNKNOWN
 from kagari_mvi_exec import CommandError
 from kagari_mvi_state import APPROVED, BLOCKED, IMPLEMENTED, REVIEWED, RUNNING, label_names
 
-SCHEMA = "kagari.mvi.orientation/v1"
+SCHEMA = "kagari.mvi.orientation/v2"
 MAX_BYTES = 256 * 1024
 DEFAULT_DIR = "/srv/kagari/orientation"
 KINDS = (HUMAN_DECISION, OPERATIONAL, TECHNICAL, UNKNOWN)
@@ -27,6 +27,10 @@ STATES = ("blocked", "reviewed", "implemented", "running", "approved")  # strong
 PR_STATES = ("draft", "ready", "merged", "closed")
 BLOCKED_COMMENT = re.compile(r"^kagari-mvi: blocked \[([A-Z_]+)\]", re.M)
 BRANCH = re.compile(r"^kagari/issue-(\d+)$")
+RECENT_DAYS = 30
+TAG_LIMIT = 5
+CHILD_HEADING = re.compile(r"^###[ \t]+子 Issue[ \t]*$", re.M)
+ANY_HEADING = re.compile(r"^#{1,6}[ \t]", re.M)
 CHECK = re.compile(r"^\s*[-*] \[([ xX])\] ", re.M)
 LABEL_STATE = {BLOCKED: "blocked", REVIEWED: "reviewed", IMPLEMENTED: "implemented",
                RUNNING: "running", APPROVED: "approved"}
@@ -68,14 +72,53 @@ def read_plan(source: Callable[[str], Any], numbers: Sequence[int]) -> Dict[str,
         if not isinstance(found, dict):
             raise ObservationError("invalid_response")
         title = title or str(found.get("title") or "") or None
-        marks = CHECK.findall(str(found.get("body") or ""))
+        body = str(found.get("body") or "")
+        start = CHILD_HEADING.search(body)
+        if not start:  # no child-Issue section: never fall back to the whole body
+            return {"status": "UNKNOWN", "sources": [], "title": None, "done": None, "total": None}
+        rest = body[start.end():]
+        end = ANY_HEADING.search(rest)
+        marks = CHECK.findall(rest[:end.start()] if end else rest)
         done, total = done + sum(1 for m in marks if m != " "), total + len(marks)
     if not numbers or total == 0:
         return {"status": "UNKNOWN", "sources": [], "title": None, "done": None, "total": None}
     return {"status": "KNOWN", "sources": list(numbers), "title": title, "done": done, "total": total}
 
 
-def observe(worker: Any, plan_issues: Sequence[int]) -> Dict[str, Any]:
+def parse_time(value: Any) -> datetime.datetime:
+    return datetime.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+
+
+def newest_tags(worker: Any, tags: Sequence[Any]) -> Optional[List[str]]:
+    """The newest TAG_LIMIT tags by the date of the commit each points at; None (UNKNOWN) if any is unreadable."""
+    dated = []
+    for tag in tags:
+        try:
+            found = worker.api("GET", worker.repo_path("/commits/%s" % tag["commit"]["sha"]))
+            dated.append((parse_time(found["commit"]["committer"]["date"]), str(tag["name"])))
+        except (CommandError, KeyError, TypeError, ValueError, AttributeError):
+            return None
+    return [name for _, name in sorted(dated, key=lambda d: d[0], reverse=True)[:TAG_LIMIT]]
+
+
+def recent_prs(pulls: Sequence[Dict[str, Any]], stamp: str, days: int = RECENT_DAYS) -> Dict[str, Any]:
+    """Open PRs and those merged/closed within `days`; the rest are only counted."""
+    edge = parse_time(stamp) - datetime.timedelta(days=days)
+    shown, omitted = [], 0
+    for pull in sorted(pulls, key=lambda p: p["number"]):
+        match = BRANCH.match(str((pull.get("head") or {}).get("ref") or ""))
+        if not match:
+            continue
+        state = pr_state(pull)
+        closed = pull.get("merged_at") or pull.get("closed_at")
+        if state in ("draft", "ready") or (closed and parse_time(closed) >= edge):
+            shown.append({"number": pull["number"], "issue": int(match.group(1)), "state": state})
+        else:
+            omitted += 1
+    return {"recent": shown, "omitted": omitted}
+
+
+def observe(worker: Any, plan_issues: Sequence[int], stamp: str) -> Dict[str, Any]:
     """GET-only reads. Anything unexpected raises ObservationError with a fixed code."""
     try:
         path = worker.repo_path
@@ -89,11 +132,7 @@ def observe(worker: Any, plan_issues: Sequence[int]) -> Dict[str, Any]:
                 kind = blocked_kind(worker.api_pages(path("/issues/%d/comments" % issue["number"]))) \
                     if state == "blocked" else None
                 rows.append({"number": issue["number"], "state": state, "blocked_kind": kind})
-        prs = []
-        for pull in sorted(pulls, key=lambda p: p["number"]):
-            match = BRANCH.match(str((pull.get("head") or {}).get("ref") or ""))
-            if match:
-                prs.append({"number": pull["number"], "issue": int(match.group(1)), "state": pr_state(pull)})
+        prs = recent_prs(pulls, stamp)
         plan = read_plan(lambda suffix: worker.api("GET", path(suffix)), plan_issues)
     except ObservationError:
         raise
@@ -102,7 +141,7 @@ def observe(worker: Any, plan_issues: Sequence[int]) -> Dict[str, Any]:
     except (KeyError, TypeError, ValueError, AttributeError):
         raise ObservationError("invalid_response")
     return {"repo": worker.repo, "plan": plan, "issues": rows, "prs": prs,
-            "tags": [str(t["name"]) for t in tags[:5] if isinstance(t, dict) and "name" in t]}
+            "tags": newest_tags(worker, tags)}
 
 
 def changes(previous: Optional[Dict[str, Any]], issues: Sequence[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
@@ -130,9 +169,9 @@ def project(facts: Dict[str, Any], produced_at: str) -> Dict[str, Any]:
                  "done": plan["done"], "total": plan["total"]},
         "issues": [{"number": int(i["number"]), "state": i["state"], "blocked_kind": i["blocked_kind"]}
                    for i in facts["issues"]],
-        "prs": [{"number": int(p["number"]), "issue": int(p["issue"]), "state": p["state"]}
-                for p in facts["prs"]],
-        "tags": [str(t) for t in facts["tags"]],
+        "prs": {"recent": [{"number": int(p["number"]), "issue": int(p["issue"]), "state": p["state"]}
+                           for p in facts["prs"]["recent"]], "omitted": int(facts["prs"]["omitted"])},
+        "tags": None if facts["tags"] is None else [str(t) for t in facts["tags"]],
         "changes": facts["changes"],
         "next": [{"waiting_for": n["waiting_for"], "issue": int(n["issue"])} for n in facts["next"]],
     }
@@ -157,8 +196,12 @@ def render(facts: Dict[str, Any], produced_at: str) -> str:
                                                          ", ".join(link(n) for n in plan["sources"])))
     counts = {s: sum(1 for i in facts["issues"] if i["state"] == s) for s in STATES}
     lines += ["", "## Where we are"] + ["- %s: %d" % (s, counts[s]) for s in STATES]
-    lines += ["- PRs: " + (", ".join("#%d %s" % (p["number"], p["state"]) for p in facts["prs"]) or "none"),
-              "- tags: " + (", ".join(facts["tags"]) or "none"), "", "## Changes since the last report"]
+    prs = facts["prs"]
+    lines += ["- PRs (open or within %d days): " % RECENT_DAYS
+              + (", ".join("#%d %s" % (p["number"], p["state"]) for p in prs["recent"]) or "none"),
+              "- older PRs not listed: %d" % prs["omitted"],
+              "- tags (newest first): " + ("UNKNOWN" if facts["tags"] is None else ", ".join(facts["tags"]) or "none"),
+              "", "## Changes since the last report"]
     ch = facts["changes"]
     lines += ["- no earlier report to compare"] if ch is None else \
         ["- %s: %s -> %s" % (link(c["number"]), c["from"], c["to"]) for c in ch] or ["- none"]
@@ -205,7 +248,7 @@ def orientation_once(worker: Any, out_dir: str, plan_issues: Sequence[int] = (),
     stamp = (now or (lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))()
     stem = os.path.join(out_dir, "orientation-%s" % worker.slug)
     try:
-        facts = observe(worker, plan_issues)
+        facts = observe(worker, plan_issues, stamp)
         facts["changes"] = changes(previous_snapshot(stem + ".json"), facts["issues"])
         facts["next"] = next_steps(facts["issues"])
         snapshot = json.dumps(project(facts, stamp), indent=2, sort_keys=True) + "\n"
