@@ -19,11 +19,16 @@ STEPS = {
     "unknown": ("The effect is unclear. Compare GitHub and the branch with the work directory, "
                 "then decide; do not just retry."),
     "decide": "Decide what the agent asked (see the reason), then remove kagari:blocked.",
+    "push": ("The remote branch differs from the local one. Compare them, delete or fix the remote branch "
+             "by hand (the worker never force-pushes), then remove kagari:blocked."),
     "env": "Fix the environment, credentials or external service the agent named, then remove kagari:blocked.",
 }
+# Blocked messages of the push stage (kagari_mvi_push.py builds them from these).
+PUSH_DIFFERS = "Push failed and the remote branch exists at a different commit"
+PUSH_OPERATIONAL = ("Push failed again", "Push failed and the remote branch could not be checked")
 TEMPORARY = ("Internal Server Error", "Bad Gateway", "Service Unavailable", "Gateway Timeout", "HTTP 502",
              "HTTP 503", "HTTP 504", "Could not resolve host", "Connection reset", "Connection timed out",
-             "timed out", "rate limit", "unexpected end of JSON input")
+             "timed out", "rate limit", "remote rejected", "unexpected end of JSON input")
 BEFORE_START = ("No `labeled` event", "not in the allow list", "was edited after", "no test command",
                 "placement sections", "not one-line bullets", "settings.local.json",
                 "touch files that need a human decision", "declared `edit` directory",
@@ -40,7 +45,11 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
             return OPERATIONAL, STEPS["auth"]
         if message.startswith("Could not create the declared `edit` directory"):
             return OPERATIONAL, STEPS["env"]
-        if message.startswith("Timed out after") and "clone lock" in message:
+        if message.startswith("Timed out after") and ("clone lock" in message or "push lock" in message):
+            return OPERATIONAL, STEPS["temp"]
+        if message.startswith(PUSH_DIFFERS):
+            return HUMAN_DECISION, STEPS["push"]
+        if message.startswith(PUSH_OPERATIONAL):
             return OPERATIONAL, STEPS["temp"]
         agent = AGENT.search(message)
         if agent and agent.group(1):

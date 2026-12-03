@@ -27,6 +27,7 @@ from kagari_mvi_batch import work_once
 from kagari_mvi_limit import LimitSteps
 from kagari_mvi_orphan import orphan_branch
 from kagari_mvi_parse import tail
+from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl
@@ -306,8 +307,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
                 stage = "test"
                 code, output = self.run_test(clone, worktree, number, test)
                 stage = "push"
-                self.run(["git", "-C", clone] + SAFE_GIT + [
-                    "push", "origin", "refs/heads/%s" % branch_name(number)])
+                push_branch(self, workdir, clone, number)
                 stage = "draft-pr"
                 pr = self.create_draft_pr(issue, base)
                 stage = "report"

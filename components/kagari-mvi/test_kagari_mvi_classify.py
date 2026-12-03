@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -84,7 +85,7 @@ class CommentTest(unittest.TestCase):
         }
 
     def run_once(self, runner):
-        with tempfile.TemporaryDirectory() as workdir:
+        with tempfile.TemporaryDirectory() as workdir, mock.patch("kagari_mvi_push.time.sleep"):
             code = mvi.Worker("o/r", run=runner, log=lambda _: None).run_once(["upiscium"], workdir)
         return code, [b["body"] for b in runner.api_calls("POST", "repos/o/r/issues/7/comments")]
 
@@ -94,15 +95,16 @@ class CommentTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(len(posted), 1)  # one failure, one comment
         lines = posted[0].split("\n")
-        self.assertEqual(lines[0], "kagari-mvi: failed [OPERATIONAL] at stage `push`.")
+        self.assertEqual(lines[0], "kagari-mvi: blocked [OPERATIONAL] at stage `push`.")
         self.assertIn("HTTP 503 Service Unavailable", posted[0])
         self.assertEqual(lines[-1], "Next: " + STEPS["temp"])
 
     def test_json_truncation_is_operational_and_other_errors_unknown(self):
         runner = FakeRunner(self.routes(), fail={"push origin": "unexpected end of JSON input"})
-        self.assertTrue(self.run_once(runner)[1][0].startswith("kagari-mvi: failed [OPERATIONAL]"))
+        self.assertTrue(self.run_once(runner)[1][0].startswith("kagari-mvi: blocked [OPERATIONAL]"))
+        # a push that fails twice is blocked as OPERATIONAL since #596 (one checked retry)
         runner = FakeRunner(self.routes(), fail={"push origin": "rejected non-fast-forward"})
-        self.assertTrue(self.run_once(runner)[1][0].startswith("kagari-mvi: failed [UNKNOWN]"))
+        self.assertTrue(self.run_once(runner)[1][0].startswith("kagari-mvi: blocked [OPERATIONAL]"))
 
     def test_blocked_stage_comment_and_denial_report_remain(self):
         runner = FakeRunner(self.routes())
