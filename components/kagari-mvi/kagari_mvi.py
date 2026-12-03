@@ -31,7 +31,7 @@ from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
-import kagari_mvi_lock as lock
+import kagari_mvi_slots as slots
 from kagari_mvi_lock import shared_dir  # noqa: F401
 import kagari_mvi_orientation as orientation
 import kagari_mvi_targets as targets  # noqa: E402
@@ -42,12 +42,12 @@ from kagari_mvi_state import (APPROVED, BLOCKED, EXCLUDED, IMPLEMENTED, LABELS, 
                               oldest, ready_decision, report_header, runner_exit_code, select_issue)
 
 PER_PAGE = 100
-
-
 quote_path = lambda value: urllib.parse.quote(value, safe="")  # noqa: E731
 
 
 class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
+    slots_path = slots.CONFIG  # the host's N (tests replace it)
+
     def __init__(self, repo: str, run: Runner = subprocess_runner,
                  log: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
                  agent_user: str = "kagari-agent", claude: str = "claude",
@@ -149,7 +149,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
         if also is not None and all(i["number"] != also for i in found):
             found = found + [self.api("GET", self.repo_path("/issues/%d" % also))]
         with contextlib.ExitStack() as stack:  # lock kept until the Issue is done
-            issue = lock.pick_locked(stack, workdir, self.slug, list(filter(is_review_candidate, found)), self.log)
+            issue = slots.pick(stack, workdir, self.slug, list(filter(is_review_candidate, found)), self.log, self.slots_path)
             if issue is None:
                 self.log("no implemented Issue to review (or all are locked)")
                 return 0
@@ -241,7 +241,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
         self.selected = self.implemented = None
         self.declared, self.used = [], []
         with contextlib.ExitStack() as stack:  # lock kept until the Issue is done
-            issue = lock.pick_locked(stack, workdir, self.slug, list(filter(is_candidate, self.list_open_approved())), self.log)
+            issue = slots.pick(stack, workdir, self.slug, list(filter(is_candidate, self.list_open_approved())), self.log, self.slots_path)
             if issue is None:
                 self.log("no approved Issue to process (or all are locked)")
                 return 0
@@ -434,8 +434,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     register.add_argument("target", metavar="OWNER/REPO")
     register.add_argument("--allow-actor", action="append", help="login allowed to approve (default: OWNER)")
     ledger.add_parsers(sub)
-    unregister = sub.add_parser("unregister", help="remove OWNER/REPO from the target list only")
-    unregister.add_argument("target", metavar="OWNER/REPO")
+    sub.add_parser("unregister", help="remove OWNER/REPO from the target list only").add_argument("target")
     host = [sub.add_parser(name, help=text) for name, text in (
         ("install", "create what KAGARI owns on this host (ADR-0012)"),
         ("status", "show owned things, the receipt diff and credential diagnostics"),
@@ -443,9 +442,10 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         ("repair", "restore what is missing without uninstall; diagnose what was changed"),
         ("reinstall", "uninstall (keeps logs, work, logins) then install; --kumiki-ref re-pins the checkout"))]
     host[0].add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
-    host[0].add_argument("--kumiki-ref", help="KUMIKI revision to pin (default: the one in the receipt, else main)")
     host[0].add_argument("--adopt", action="store_true", help="record existing things that match into the receipt")
-    host[4].add_argument("--kumiki-ref", help="KUMIKI revision to pin (default: the one in the receipt, else main)")
+    for each in (host[0], host[4]):
+        each.add_argument("--kumiki-ref", help="KUMIKI revision to pin (default: the one in the receipt, else main)")
+        each.add_argument("--slots", type=int, help="agents allowed at once, 1-16 (default: the receipt's, else 1)")
     host[2].add_argument("--purge", action="store_true", help="also remove users, group and /srv/kagari")
     return parser.parse_args(argv)
 
@@ -454,7 +454,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         if args.command in ("install", "status", "uninstall", "repair", "reinstall"):
-            host = Host(kumiki_ref=getattr(args, "kumiki_ref", None))
+            host = Host(kumiki_ref=getattr(args, "kumiki_ref", None), slots=getattr(args, "slots", None))
             return {"install": lambda: host.install(args.dry_run, args.adopt), "status": host.status,
                     "uninstall": lambda: host.uninstall(args.purge), "repair": host.repair,
                     "reinstall": host.reinstall}[args.command]()
