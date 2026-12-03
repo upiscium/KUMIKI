@@ -428,11 +428,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     orient = sub.add_parser("orientation-once", help="read-only report and snapshot of where the repository stands")
     orient.add_argument("--repo", required=True, help="OWNER/REPO")
     orient.add_argument("--out-dir", default=orientation.DEFAULT_DIR, help="where the report and snapshot go")
-    orient.add_argument("--plan-issue", type=int, action="append", default=[],
-                        help="Issue whose checklist is the plan (repeat); none: phase is UNKNOWN")
+    orient.add_argument("--plan-issue", type=int, action="append", default=[], help="Issue whose checklist is the plan (repeat); none: UNKNOWN")
     register = sub.add_parser("register", help="add OWNER/REPO to the host's target list and create its labels")
     register.add_argument("target", metavar="OWNER/REPO")
     register.add_argument("--allow-actor", action="append", help="login allowed to approve (default: OWNER)")
+    register.add_argument("--workers", type=int, help="work-once processes started at once for it (1..8, default 1)")
     ledger.add_parsers(sub)
     sub.add_parser("unregister", help="remove OWNER/REPO from the target list only").add_argument("target")
     host = [sub.add_parser(name, help=text) for name, text in (
@@ -460,7 +460,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "reinstall": host.reinstall}[args.command]()
         if args.command == "register":
             run = targets.runner_as_service_user()
-            return targets.register(args.target, args.allow_actor, run=run,
+            return targets.register(args.target, args.allow_actor, run=run, workers=args.workers,
                                     ensure_labels=lambda: Worker(args.target, run=run).ensure_labels())
         if args.command == "ledger":
             if os.geteuid() == 0:  # as for register: the ledger is kagari-runner's

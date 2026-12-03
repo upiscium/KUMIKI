@@ -15,6 +15,7 @@ import time
 from typing import Callable, Dict, List, Optional, Sequence
 
 import kagari_mvi_creds as creds
+import kagari_mvi_service as service
 import kagari_mvi_slots as slots_mod
 from kagari_mvi_exec import CommandError, Runner, subprocess_runner
 
@@ -32,14 +33,9 @@ KEPT_KINDS = ("group", "user", "dir")  # kept by default (ADR-0012 D4)
 
 def unit_texts(slots: int = 1) -> Dict[str, str]:
     cmd = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % CHECKOUT
-    # Exit 3 (usage limit, #481) is not a failure and must not stop the calls after it; any other
-    # non-zero code is remembered and makes the service fail, so that it stays visible (README).
-    loop = ('rc=0; while read -r r a || [ -n "$$r" ]; do case "$$r" in ""|"#"*) continue;; esac; '
-            + " ".join('%s %s --repo "$$r" --workdir /srv/kagari%s </dev/null || [ $$? -eq 3 ] || rc=1;' % (cmd, name, extra)
-                       for name, extra in (("work-once", ' --allow-actor "$$a"'), ("cleanup-once", "")))
-            + " done < " + TARGETS + "; exit $$rc")
+    loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then cleanup-once in order (#436 3c)
     return {
-        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once (run-once, review-once, repeated), cleanup-once in order\n"
+        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then cleanup-once in order\n"
                   "ConditionPathExists=%s\n\n[Service]\nType=oneshot\nUser=%s\nTimeoutStartSec=3h\n"
                   "ExecStart=/bin/sh -c '%s'\n" % (TARGETS, RUNNER, loop)),
         TIMER: ("[Unit]\nDescription=KAGARI MVI timer\n\n[Timer]\nOnBootSec=5min\n"
@@ -440,7 +436,8 @@ class Host:
         except FileNotFoundError:
             listed = []
         for fields in listed:  # the list is edited by register / unregister
-            self.out("target     %s (actor %s)" % (fields[0], fields[1] if len(fields) > 1 else "-"))
+            self.out("target     %s (actor %s, workers %s)" % (fields[0], fields[1] if len(fields) > 1 else "-",
+                                                             service.workers_of(fields) or "invalid: row not run"))
         if not listed:
             self.out("diagnostic: no target repository is registered (run `register OWNER/REPO`)")
         self.out("slots      N=%s" % self.slots_now(receipt))

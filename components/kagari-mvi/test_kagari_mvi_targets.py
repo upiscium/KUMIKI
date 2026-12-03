@@ -124,10 +124,10 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(subprocess.run(["sh", "-c", body]).returncode, 0)
         with open(log) as handle:
             calls = handle.read().splitlines()
-        self.assertEqual([c.split()[0:3] for c in calls],
-                         [[e, "--repo", r] for r in ("a/x", "b/y") for e in ("work-once", "cleanup-once")])
-        self.assertTrue(calls[0].endswith("--allow-actor alice"))
-        self.assertTrue(calls[2].endswith("--allow-actor b"))
+        self.assertEqual(sorted(c.split()[0:3] for c in calls[:2]), [["work-once", "--repo", r] for r in ("a/x", "b/y")])
+        self.assertEqual([c.split()[0:3] for c in calls[2:]], [["cleanup-once", "--repo", r] for r in ("a/x", "b/y")])
+        self.assertIn("work-once --repo a/x --workdir /srv/kagari --allow-actor alice", calls)
+        self.assertIn("work-once --repo b/y --workdir /srv/kagari --allow-actor b", calls)
 
     def test_the_cli_parses_register_and_unregister(self):
         args = mvi.parse_args(["register", "o/r", "--allow-actor", "x"])
@@ -198,7 +198,7 @@ class TargetsTest(unittest.TestCase):
             handle.write("  # not a repository\nx/y alice\n")
         shown = []
         host.Host(self.root, run=lambda args, **kw: "", out=shown.append).status()
-        self.assertIn("target     x/y (actor alice)", shown)
+        self.assertIn("target     x/y (actor alice, workers 1)", shown)
         self.assertFalse(any(line.startswith("target") and "#" in line for line in shown))
 
     def write_listing(self, text):
