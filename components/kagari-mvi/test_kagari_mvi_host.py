@@ -325,9 +325,10 @@ class HostTest(HostBase):
     def test_the_service_calls_the_three_entries_for_every_target_and_keeps_a_failure_visible(self):
         code, calls = self.run_service("a/x alice\nb/y bob", {})  # the last line has no newline
         self.assertEqual(code, 0)
-        self.assertEqual([c.split()[0] for c in calls], ["work-once", "cleanup-once"] * 2)
-        self.assertEqual(calls[0], "work-once --repo a/x --workdir /srv/kagari --allow-actor alice")
-        self.assertEqual(calls[3], "cleanup-once --repo b/y --workdir /srv/kagari")
+        self.assertEqual(sorted(c.split()[0] for c in calls[:2]), ["work-once"] * 2)  # all work-once, then cleanup-once
+        self.assertEqual(calls[2:], ["cleanup-once --repo a/x --workdir /srv/kagari",
+                                     "cleanup-once --repo b/y --workdir /srv/kagari"])
+        self.assertIn("work-once --repo a/x --workdir /srv/kagari --allow-actor alice", calls[:2])
         for entry in ("work-once", "cleanup-once"):  # usage limit (3): not a failure, nothing skipped
             code, calls = self.run_service("a/x alice\nb/y bob\n", {entry: 3})
             self.assertEqual((code, len(calls)), (0, 4), entry)

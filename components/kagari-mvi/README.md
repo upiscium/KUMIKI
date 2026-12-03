@@ -297,7 +297,7 @@ just mvi::test                       # 単体テスト（gh・git・sudo は偽�
 
 ## timer で動かす（#489、#501）
 
-**標準の方式：対象一覧（#501、ADR-0012 D1・D5）。** 対象リポジトリは、ホストの 1 つのファイル `/etc/kagari-mvi/targets`（1 行に `OWNER/REPO ACTOR`）に置きます。`install` が作る timer の service は、1 つのコマンドでこの一覧を順に読み、各リポジトリに `work-once`（`run-once` → `review-once` を、承認済みの Issue が残る限り最大 3 件まで繰り返す）→ `cleanup-once` を呼びます。リポジトリごとの `ExecStart=` を手で書き足す必要はありません。対象リポジトリには何も置きません。
+**標準の方式：対象一覧（#501、ADR-0012 D1・D5）。** 対象リポジトリは、ホストの 1 つのファイル `/etc/kagari-mvi/targets`（1 行に `OWNER/REPO ACTOR [WORKERS]`）に置きます。`install` が作る timer の service は、1 つのコマンドでこの一覧を読み、各行の `WORKERS` 個（省略は 1、1〜8）の `work-once`（`run-once` → `review-once` を、承認済みの Issue が残る限り最大 3 件まで繰り返す）を**すべて並行して**起動し、すべての終了を待ってから、各リポジトリの `cleanup-once` を順に呼びます（#436 3c）。不正な `WORKERS`（0・9 以上・整数でない・項目が多すぎる）の行は、起動前にログ（`invalid WORKERS, row not run`）に出して飛ばし（ほかの行は動かします）、service は失敗として残ります。終了コード 3（利用上限）は成功、それ以外の失敗は、ログ（`work-once failed (exit N): OWNER/REPO`）に出て service の失敗として残り、ほかのワーカーは止まりません。実際に同時に動く agent の数は、スロット（`/etc/kagari-mvi/slots` の N）が絞ります。スロットが取れないワーカーは、「処理できる Issue なし」と同じく終了コード 0 で終わり、残りは次の周期に回ります。同時に動く Issue のファイルが重なるかの検出は、まだありません。重なる Issue を同時に承認しない運用で避けてください。timer の間隔（`OnUnitInactiveSec=10min`）は変えていません。`register OWNER/REPO --allow-actor LOGIN --workers N` が行を書き、`status` が各行のワーカーの数（不正は `invalid`）を表示します。登録済みの行と違う `--workers` での `register` は、`unregister` を先に求めて止まります。既存の 2 項目の行は、そのまま読めます（1 ワーカー）。リポジトリごとの `ExecStart=` を手で書き足す必要はありません。対象リポジトリには何も置きません。
 
 ```sh
 sudo python3 kagari_mvi.py register OWNER/REPO [--allow-actor LOGIN]   # 一覧へ追記し、kagari:* ラベルを作る

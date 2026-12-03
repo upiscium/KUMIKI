@@ -1,6 +1,6 @@
 """Target repositories (ADR-0012 D1/D5): register / unregister, kept in one host file.
 
-The list is /etc/kagari-mvi/targets, one `OWNER/REPO ACTOR` per line; the timer reads it and
+The list is /etc/kagari-mvi/targets, one `OWNER/REPO ACTOR [WORKERS]` per line; the timer reads it and
 calls run-once, review-once and cleanup-once for every line. Nothing is put in the repository.
 `root` and `run` can be replaced, so that the tests touch no real host.
 """
@@ -12,6 +12,7 @@ import os
 import re
 from typing import Callable, Dict, Iterator, List, Optional
 
+import kagari_mvi_service as service
 from kagari_mvi_exec import CommandError, Runner, subprocess_runner
 from kagari_mvi_host import RUNNER, TARGETS
 
@@ -53,6 +54,11 @@ def read_targets(path: str) -> Dict[str, str]:
         if fields:
             found[fields[0]] = fields[1] if len(fields) > 1 else ""
     return found
+
+
+def read_workers(path: str) -> Dict[str, int]:
+    """repo -> WORKERS (1 when omitted; 0 for an invalid row, which the service does not run)."""
+    return {fields[0]: service.workers_of(fields) for fields in map(entry, read_lines(path)) if fields}
 
 
 def find(found: Dict[str, str], repo: str) -> Optional[str]:
@@ -113,7 +119,9 @@ def commits_local_settings(repo: str, run: Runner) -> bool:
 
 def register(repo: str, actors: Optional[List[str]] = None, root: str = "/", run: Runner = subprocess_runner,
              ensure_labels: Optional[Callable[[], List[str]]] = None,
-             out: Callable[[str], None] = print) -> int:
+             out: Callable[[str], None] = print, workers: Optional[int] = None) -> int:
+    if workers is not None and not 1 <= workers <= service.MAX_WORKERS:
+        raise ValueError("--workers must be 1..%d: %r" % (service.MAX_WORKERS, workers))
     actors = [a.strip() for value in (actors or []) for a in value.split(",") if a.strip()]
     actors = actors or [repo.split("/")[0]]  # default: the owner
     check_names(repo, actors)
@@ -126,6 +134,9 @@ def register(repo: str, actors: Optional[List[str]] = None, root: str = "/", run
         key = find(found, repo)
         if key is not None and found[key] != actor:
             raise ValueError("%s is registered with actor %r: unregister it first to change it" % (key, found[key]))
+        if key is not None and read_workers(path)[key] != (workers or 1):
+            raise ValueError("%s is registered with %d worker(s): unregister it first to change it"
+                             % (key, read_workers(path)[key]))
         return key
 
     check_actor()
@@ -138,7 +149,7 @@ def register(repo: str, actors: Optional[List[str]] = None, root: str = "/", run
         if key is not None:
             out("already registered: %s%s" % (key, " (labels created: %s)" % ", ".join(created) if created else ""))
             return 0
-        write_lines(path, read_lines(path) + ["%s %s" % (repo, actor)])
+        write_lines(path, read_lines(path) + ["%s %s%s" % (repo, actor, " %d" % workers if workers else "")])
     out("registered: %s (actor %s); labels created: %s" % (repo, actor, ", ".join(created) or "(none)"))
     return 0
 
