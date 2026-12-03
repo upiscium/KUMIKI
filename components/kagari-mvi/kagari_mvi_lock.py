@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from kagari_mvi_exec import Blocked  # noqa: E402
 
 CLONE_WAIT, CLONE_POLL, CLONE_LOG_AFTER = 120.0, 0.05, 1.0
+PUSH_WAIT = 120.0  # seconds to wait for another run's `git push` of the same repository
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -96,12 +97,9 @@ def clone_lock_path(workdir: str, slug: str) -> str:
 
 
 @contextlib.contextmanager
-def clone_held(workdir: str, slug: str, number: int, log: Callable[[str], None]) -> Iterator[None]:
-    """Wait (up to CLONE_WAIT seconds) for the repository's clone lock; hold it for the block.
-
-    The OS frees it on an exception or kill -9. Raises Blocked (before Claude starts) on timeout.
-    """
-    path = clone_lock_path(workdir, slug)
+def _repo_held(path: str, what: str, wait: float, slug: str, number: int,
+               log: Callable[[str], None]) -> Iterator[None]:
+    """Wait (up to `wait` seconds) for a per-repository flock at `path`; hold it for the block."""
     ensure_private_dirs(path)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     start = time.monotonic()
@@ -111,13 +109,37 @@ def clone_held(workdir: str, slug: str, number: int, log: Callable[[str], None])
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
-                if time.monotonic() - start >= CLONE_WAIT:
-                    raise Blocked("Timed out after %d seconds waiting for the clone lock of %s (%s); "
-                                  "another run is updating the clone." % (CLONE_WAIT, slug, path))
+                if time.monotonic() - start >= wait:
+                    raise Blocked("Timed out after %d seconds waiting for the %s lock of %s (%s); "
+                                  "another run is using it." % (wait, what, slug, path))
                 time.sleep(CLONE_POLL)
         waited = time.monotonic() - start
         if waited > CLONE_LOG_AFTER:
-            log("#%d waited %.1fs for the clone lock: %s" % (number, waited, path))
+            log("#%d waited %.1fs for the %s lock: %s" % (number, waited, what, path))
         yield
     finally:
         os.close(descriptor)  # closing releases the lock
+
+
+@contextlib.contextmanager
+def clone_held(workdir: str, slug: str, number: int, log: Callable[[str], None]) -> Iterator[None]:
+    """Wait (up to CLONE_WAIT seconds) for the repository's clone lock; hold it for the block.
+
+    The OS frees it on an exception or kill -9. Raises Blocked (before Claude starts) on timeout.
+    """
+    with _repo_held(clone_lock_path(workdir, slug), "clone", CLONE_WAIT, slug, number, log):
+        yield
+
+
+def push_lock_path(workdir: str, slug: str) -> str:
+    """`<workdir>/locks/<owner>__<repo>/push.lock`; nothing but the repository slug is in it."""
+    if not SLUG.match(slug):
+        raise ValueError("unsafe lock name: %r" % (slug,))
+    return os.path.join(workdir, "locks", slug, "push.lock")
+
+
+@contextlib.contextmanager
+def push_held(workdir: str, slug: str, number: int, log: Callable[[str], None]) -> Iterator[None]:
+    """Wait (up to PUSH_WAIT seconds) for the repository's push lock; hold it for one `git push`."""
+    with _repo_held(push_lock_path(workdir, slug), "push", PUSH_WAIT, slug, number, log):
+        yield
