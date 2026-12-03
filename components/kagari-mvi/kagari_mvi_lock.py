@@ -11,8 +11,12 @@ import contextlib
 import fcntl
 import os
 import re
+import time
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
+from kagari_mvi_exec import Blocked  # noqa: E402
+
+CLONE_WAIT, CLONE_POLL, CLONE_LOG_AFTER = 120.0, 0.05, 1.0
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -82,3 +86,38 @@ def shared_dir(workdir: str, slug: str, name: str) -> str:
     if os.stat(parent).st_mode & 0o7777 != 0o3770:  # chmod only when needed: owner-only call
         os.chmod(parent, 0o3770)
     return os.path.join(parent, name)
+
+
+def clone_lock_path(workdir: str, slug: str) -> str:
+    """`<workdir>/locks/<owner>__<repo>/clone.lock`; nothing but the repository slug is in it."""
+    if not SLUG.match(slug):
+        raise ValueError("unsafe lock name: %r" % (slug,))
+    return os.path.join(workdir, "locks", slug, "clone.lock")
+
+
+@contextlib.contextmanager
+def clone_held(workdir: str, slug: str, number: int, log: Callable[[str], None]) -> Iterator[None]:
+    """Wait (up to CLONE_WAIT seconds) for the repository's clone lock; hold it for the block.
+
+    The OS frees it on an exception or kill -9. Raises Blocked (before Claude starts) on timeout.
+    """
+    path = clone_lock_path(workdir, slug)
+    ensure_private_dirs(path)
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    start = time.monotonic()
+    try:
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() - start >= CLONE_WAIT:
+                    raise Blocked("Timed out after %d seconds waiting for the clone lock of %s (%s); "
+                                  "another run is updating the clone." % (CLONE_WAIT, slug, path))
+                time.sleep(CLONE_POLL)
+        waited = time.monotonic() - start
+        if waited > CLONE_LOG_AFTER:
+            log("#%d waited %.1fs for the clone lock: %s" % (number, waited, path))
+        yield
+    finally:
+        os.close(descriptor)  # closing releases the lock

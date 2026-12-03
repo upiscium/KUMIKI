@@ -40,6 +40,8 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
             return OPERATIONAL, STEPS["auth"]
         if message.startswith("Could not create the declared `edit` directory"):
             return OPERATIONAL, STEPS["env"]
+        if message.startswith("Timed out after") and "clone lock" in message:
+            return OPERATIONAL, STEPS["temp"]
         agent = AGENT.search(message)
         if agent and agent.group(1):
             return (HUMAN_DECISION, STEPS["decide"]) if agent.group(1).upper() == HUMAN_DECISION \

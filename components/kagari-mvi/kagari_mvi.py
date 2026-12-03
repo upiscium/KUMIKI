@@ -32,7 +32,7 @@ from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
 import kagari_mvi_slots as slots
-from kagari_mvi_lock import shared_dir  # noqa: F401
+from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_orientation as orientation
 import kagari_mvi_targets as targets  # noqa: E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -367,25 +367,25 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
     def prepare_worktree(self, workdir: str, number: int, base: str) -> Tuple[str, str]:
         clone = os.path.join(workdir, "repos", self.slug)
         worktree = shared_dir(workdir, self.slug, "issue-%d" % number)
-        if os.path.isdir(os.path.join(clone, ".git")):
-            self.run(["git", "-C", clone] + SAFE_GIT + ["fetch", "--prune", "origin"])
-        else:
-            os.makedirs(os.path.dirname(clone), exist_ok=True)
-            self.run(["git"] + SAFE_GIT + ["clone", "https://github.com/%s.git" % self.repo, clone])
-        found = orphan_branch(self.run, clone, number, base)
-        if found == "unknown":
-            raise Blocked("The remote branch %s exists with commits the worker did not make; check it and "
-                          "delete it by hand, then remove kagari:blocked." % branch_name(number))
-        if found == "runner":
-            self.run(["git", "-C", clone] + SAFE_GIT + ["push", "origin", "--delete", branch_name(number)])
-            self.log("deleted the orphaned remote branch %s" % branch_name(number))
-        if os.path.exists(worktree):
-            # Leftover from an earlier attempt on this Issue: the worker owns it.
-            self.kill_agent_processes(prefix=self.issue_prefix(number))  # a failed run may leave processes writing here
-            self.remove_leftover(worktree)
-        self.run(["git", "-C", clone, "worktree", "prune"])
-        self.run(["git", "-C", clone] + SAFE_GIT + ["worktree", "add", "-B", branch_name(number),
-                                                     worktree, "origin/%s" % base])
+        with clone_held(workdir, self.slug, number, self.log):  # fetch..worktree add only; leftovers are the worker's
+            if os.path.isdir(os.path.join(clone, ".git")):
+                self.run(["git", "-C", clone] + SAFE_GIT + ["fetch", "--prune", "origin"])
+            else:
+                os.makedirs(os.path.dirname(clone), exist_ok=True)
+                self.run(["git"] + SAFE_GIT + ["clone", "https://github.com/%s.git" % self.repo, clone])
+            found = orphan_branch(self.run, clone, number, base)
+            if found == "unknown":
+                raise Blocked("The remote branch %s exists with commits the worker did not make; check it and "
+                              "delete it by hand, then remove kagari:blocked." % branch_name(number))
+            if found == "runner":
+                self.run(["git", "-C", clone] + SAFE_GIT + ["push", "origin", "--delete", branch_name(number)])
+                self.log("deleted the orphaned remote branch %s" % branch_name(number))
+            if os.path.exists(worktree):
+                self.kill_agent_processes(prefix=self.issue_prefix(number))  # a failed run may leave processes writing here
+                self.remove_leftover(worktree)
+            self.run(["git", "-C", clone, "worktree", "prune"])
+            self.run(["git", "-C", clone] + SAFE_GIT + ["worktree", "add", "-B", branch_name(number),
+                                                         worktree, "origin/%s" % base])
         return clone, worktree
 
     def create_draft_pr(self, issue: Dict[str, Any], base: str) -> Dict[str, Any]:
