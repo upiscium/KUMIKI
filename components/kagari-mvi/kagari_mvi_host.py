@@ -14,20 +14,23 @@ import shutil
 import time
 from typing import Callable, Dict, List, Optional, Sequence
 
+import kagari_mvi_creds as creds
+import kagari_mvi_slots as slots_mod
 from kagari_mvi_exec import CommandError, Runner, subprocess_runner
 
 GROUP, RUNNER, AGENT = "kagari", "kagari-runner", "kagari-agent"
 SUDOERS = "/etc/sudoers.d/kagari-mvi"
 SERVICE, TIMER = "/etc/systemd/system/kagari-mvi.service", "/etc/systemd/system/kagari-mvi.timer"
 CHECKOUT, TARGETS, RECEIPT = "/opt/kagari/kumiki", "/etc/kagari-mvi/targets", "/var/lib/kagari-mvi/receipt.json"
+SLOTS = "/etc/kagari-mvi/slots"  # N, the agents allowed at once on this host (#436 3a)
 KUMIKI_URL = "https://github.com/upiscium/KUMIKI.git"
 DIRS = {"/srv/kagari": 0o750, "/srv/kagari/wt": 0o3770, "/srv/kagari/repos": 0o700, "/srv/kagari/logs": 0o700}
 IDS = (["group:" + GROUP, "user:" + RUNNER, "user:" + AGENT, "sudoers:" + SUDOERS]
-       + ["dir:" + path for path in DIRS] + ["checkout:" + CHECKOUT, "unit:" + SERVICE, "unit:" + TIMER])
+       + ["dir:" + path for path in DIRS] + ["checkout:" + CHECKOUT, "unit:" + SERVICE, "unit:" + TIMER, "conf:" + SLOTS])
 KEPT_KINDS = ("group", "user", "dir")  # kept by default (ADR-0012 D4)
 
 
-def unit_texts() -> Dict[str, str]:
+def unit_texts(slots: int = 1) -> Dict[str, str]:
     cmd = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % CHECKOUT
     # Exit 3 (usage limit, #481) is not a failure and must not stop the calls after it; any other
     # non-zero code is remembered and makes the service fail, so that it stays visible (README).
@@ -42,21 +45,27 @@ def unit_texts() -> Dict[str, str]:
         TIMER: ("[Unit]\nDescription=KAGARI MVI timer\n\n[Timer]\nOnBootSec=5min\n"
                 "OnUnitInactiveSec=10min\n\n[Install]\nWantedBy=timers.target\n"),
         SUDOERS: "%s ALL=(%s) NOPASSWD: ALL\n" % (RUNNER, AGENT),
+        SLOTS: "%d\n" % slots,
     }
 
 
 class Host:
     def __init__(self, root: str = "/", run: Runner = subprocess_runner, out: Callable[[str], None] = print,
                  kumiki_url: str = KUMIKI_URL, kumiki_ref: Optional[str] = None,
-                 now: Callable[[], float] = time.time) -> None:
+                 now: Callable[[], float] = time.time, slots: Optional[int] = None) -> None:
         if kumiki_ref and kumiki_ref.startswith("-"):
             raise ValueError("the KUMIKI revision must not start with `-`: %s" % kumiki_ref)
+        if slots is not None and not 1 <= slots <= 16:
+            raise ValueError("--slots must be from 1 to 16: %r" % slots)
         self.root, self.run, self.out = root, run, out
         self.kumiki_url, self.now = kumiki_url, now
         self.recorded_ref = self.load_ref()
         self.kumiki_ref = kumiki_ref or self.recorded_ref or "main"  # repair / reinstall keep the pin unless told
         self.made_checkout = False  # the receipt's pin changes only when a checkout is made here
-        self.texts = unit_texts()
+        self.recorded_slots = self.load_slots()
+        self.slots = slots or self.recorded_slots or 1  # reinstall keeps the receipt's N unless told
+        self.made_slots = False  # the receipt's N changes only when the file is made here
+        self.texts = unit_texts(self.slots)
 
     def p(self, path: str) -> str:
         return os.path.join(self.root, path.lstrip("/"))
@@ -172,6 +181,7 @@ class Host:
                         self.out("diagnostic: could not remove the half-made checkout %s: %s" % (path, error))
         else:
             self.write_file(target, 0o440 if kind == "sudoers" else 0o644)
+            self.made_slots = self.made_slots or kind == "conf"
 
     def conflict(self, target: str) -> bool:
         """True when something that is not an empty directory is where the checkout goes."""
@@ -216,6 +226,14 @@ class Host:
         except (OSError, ValueError, AttributeError):
             return None
 
+    def load_slots(self) -> Optional[int]:
+        try:
+            with open(self.p(RECEIPT), encoding="utf-8") as handle:
+                count = json.load(handle).get("slots")
+            return count if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= 16 else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
     def load(self) -> Dict[str, str]:
         try:
             with open(self.p(RECEIPT), encoding="utf-8") as handle:
@@ -232,7 +250,8 @@ class Host:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             pinned = self.kumiki_ref if self.made_checkout or not self.recorded_ref else self.recorded_ref
-            json.dump({"items": items, "kumiki_ref": pinned, "updated": int(self.now())},
+            count = self.slots if self.made_slots or not self.recorded_slots else self.recorded_slots
+            json.dump({"items": items, "kumiki_ref": pinned, "slots": count, "updated": int(self.now())},
                       handle, indent=2, sort_keys=True)
 
     def plan(self) -> List[str]:
@@ -250,7 +269,7 @@ class Host:
         kind, target = item.split(":", 1)
         if kind == "dir":
             return "mode %o" % DIRS[target]
-        if kind in ("sudoers", "unit"):
+        if kind in ("sudoers", "unit", "conf"):
             return "sha256 " + hashlib.sha256(self.texts[target].encode("utf-8")).hexdigest()
         return None
 
@@ -395,38 +414,17 @@ class Host:
         return state in ("active", "activating", "deactivating", "reloading")
 
     def credentials(self) -> List[str]:
-        found = []
-        if not self.ok(["gh", "--version"]):
-            found.append("gh command: not found (install it by hand; not installed)")
-        elif not self.ok(["sudo", "-n", "-u", RUNNER, "-H", "gh", "auth", "status"]):
-            found.append("GitHub credential for %s: not set (log in by hand; not installed)" % RUNNER)
-        try:
-            helped = self.run(["sudo", "-n", "-u", AGENT, "-H", "--", "sh", "-lc", "claude --help"], timeout=60)
-            if "--restricted" not in helped:
-                found.append("Claude Code for %s: no --restricted option (update it by hand; not updated)" % AGENT)
-        except CommandError:
-            found.append("Claude Code for %s: cannot run `claude --help` (install it by hand; not installed)" % AGENT)
-        path = self.p("/home/%s/.claude/.credentials.json" % AGENT)
-        try:
-            with open(path, encoding="utf-8") as handle:
-                oauth = json.load(handle)["claudeAiOauth"]
-            # The login ends with the refresh token; the access token is renewed by itself.
-            if "refreshTokenExpiresAt" not in oauth:
-                access = float(oauth["expiresAt"]) / 1000.0
-                found.append("Claude login for %s: expiry unknown (access token expiry %s UTC is not the login expiry; it is renewed by itself)"
-                             % (AGENT, time.strftime("%Y-%m-%d %H:%M", time.gmtime(access))))
-                return found
-            expires = float(oauth["refreshTokenExpiresAt"]) / 1000.0
-            left = expires - self.now()
-            if left < 0:
-                found.append("Claude login for %s: expired (log in again by hand)" % AGENT)
-            elif left < 7 * 86400:
-                found.append("warning: Claude login for %s: expires in %d days (log in again by hand)" % (AGENT, int(left // 86400)))
-            else:
-                found.append("Claude login for %s: valid until %s UTC" % (AGENT, time.strftime("%Y-%m-%d %H:%M", time.gmtime(expires))))
-        except (OSError, ValueError, KeyError, TypeError):
-            found.append("Claude login for %s: not set (log in by hand; not installed)" % AGENT)
-        return found
+        return creds.credentials(self)
+
+    def slots_now(self, receipt: Dict[str, str]) -> str:
+        """The N in the file; a diagnostic is printed when it is not the one the receipt recorded."""
+        notes: List[str] = []
+        now = slots_mod.read_slots(self.p(SLOTS), notes.append)
+        if notes:
+            self.out("diagnostic: " + notes[0])
+        elif self.recorded_slots and self.recorded_slots != now:
+            self.out("diagnostic: %s holds %d but the receipt recorded %d" % (SLOTS, now, self.recorded_slots))
+        return str(now)
 
     def status(self) -> int:
         receipt = self.load()
@@ -445,6 +443,7 @@ class Host:
             self.out("target     %s (actor %s)" % (fields[0], fields[1] if len(fields) > 1 else "-"))
         if not listed:
             self.out("diagnostic: no target repository is registered (run `register OWNER/REPO`)")
+        self.out("slots      N=%s" % self.slots_now(receipt))
         for line in self.credentials():
             self.out("diagnostic: " + line)
         return 0
