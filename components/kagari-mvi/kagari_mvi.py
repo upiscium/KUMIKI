@@ -30,12 +30,10 @@ from kagari_mvi_parse import tail
 from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
-import kagari_mvi_declared as decl
-import kagari_mvi_ledger as ledger
-import kagari_mvi_slots as slots
+import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger  # noqa: E401
+import kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
-import kagari_mvi_orientation as orientation
-import kagari_mvi_targets as targets  # noqa: E402
+import kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
 from kagari_mvi_state import (APPROVED, BLOCKED, EXCLUDED, IMPLEMENTED, LABELS, REVIEWED, RUNNING,  # noqa: F401
                               TEST_REPORT_PREFIX, approval_actor, check_actor, check_body_unchanged,
@@ -451,13 +449,15 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    raw = list(sys.argv[1:] if argv is None else argv)  # reinstall: the old code reads only --kumiki-ref
+    if raw[:1] == ["reinstall"] and not {"-h", "--help"} & set(raw):
+        return update.reinstall_cli(raw[1:])
+    args = parse_args(raw)
     try:
-        if args.command in ("install", "status", "uninstall", "repair", "reinstall"):
+        if args.command in ("install", "status", "uninstall", "repair"):
             host = Host(kumiki_ref=getattr(args, "kumiki_ref", None), slots=getattr(args, "slots", None))
             return {"install": lambda: host.install(args.dry_run, args.adopt), "status": host.status,
-                    "uninstall": lambda: host.uninstall(args.purge), "repair": host.repair,
-                    "reinstall": host.reinstall}[args.command]()
+                    "uninstall": lambda: host.uninstall(args.purge), "repair": host.repair}[args.command]()
         if args.command == "register":
             run = targets.runner_as_service_user()
             return targets.register(args.target, args.allow_actor, run=run, workers=args.workers,

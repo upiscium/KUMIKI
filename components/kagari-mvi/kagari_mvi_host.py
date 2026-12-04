@@ -54,6 +54,7 @@ class Host:
         if slots is not None and not 1 <= slots <= 16:
             raise ValueError("--slots must be from 1 to 16: %r" % slots)
         self.root, self.run, self.out = root, run, out
+        self.asked_slots = slots  # what the caller gave (reinstall passes it on to the new code)
         self.kumiki_url, self.now = kumiki_url, now
         self.recorded_ref = self.load_ref()
         self.kumiki_ref = kumiki_ref or self.recorded_ref or "main"  # repair / reinstall keep the pin unless told
@@ -387,20 +388,11 @@ class Host:
             self.out("%d item(s) need your confirmation" % stuck)
         return 1 if stuck else 0
 
-    def reinstall(self) -> int:
-        """`uninstall` (default: logs, work directories and logins are kept) then `install`."""
-        if not self.cwd_clear(): return 1  # noqa: E701
-        if self.service_busy():
-            self.out("refused: kagari-mvi.service is running; wait for it to finish (or stop it), then reinstall")
-            return 1
-        self.uninstall()
-        code = self.install()
-        receipt = self.load()
-        left = [item for item in IDS if self.state(item, receipt) != "ok"
-                and not (self.state(item, receipt) == "unrecorded" and item.split(":", 1)[0] in ("user", "group"))]
-        for item in left:
-            self.out("diagnostic: %s is not in order after reinstall (%s): check it by hand" % (item, self.state(item, receipt)))
-        return code or (1 if left else 0)
+    def reinstall(self, args: Optional[Sequence[str]] = None) -> int:
+        """`uninstall`, then the NEW checkout's own `install` in another process (kagari_mvi_update.py)."""
+        import kagari_mvi_update as update
+        given = ["--slots", str(self.asked_slots)] if self.asked_slots else []
+        return update.reinstall(self, given if args is None else args)
 
     def service_busy(self) -> bool:
         try:
@@ -423,10 +415,14 @@ class Host:
         return str(now)
 
     def status(self) -> int:
+        import kagari_mvi_update as update
         receipt = self.load()
         for item in IDS:
             state = self.state(item, receipt)
             self.out("%-10s %s" % (state, item))
+            note = update.unit_diagnostic(self, item, state)
+            if note:
+                self.out(note)
             if state == "unrecorded":
                 self.out("diagnostic: %s %s" % (item, "matches what KAGARI makes: `install --adopt` records it"
                                                  if self.matches(item) else "differs from what KAGARI makes, or is a user / group: not adoptable"))
