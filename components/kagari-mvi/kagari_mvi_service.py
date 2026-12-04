@@ -11,6 +11,10 @@ from typing import List
 import kagari_mvi_consts as consts
 
 MAX_WORKERS = consts.MAX_WORKERS  # a typo guard, not a capacity (kagari_mvi_consts.py)
+if type(MAX_WORKERS) is not int or not 1 <= MAX_WORKERS <= 9:  # #602: [1-N] below is a one-digit character class
+    raise ValueError("MAX_WORKERS must be an integer 1..9, got %r: the WORKERS check is a one-digit "
+                     "character class, so it must be 9 or less (WORKERS の検査は 1 桁の文字クラスのため、9 以下)"
+                     % (MAX_WORKERS,))
 VALID = re.compile("[1-%d]" % MAX_WORKERS)
 USAGE = str(consts.USAGE_LIMIT_EXIT)
 

@@ -6,6 +6,8 @@ file only gives the numbers names.
 MAX_SLOTS and MAX_WORKERS are guards against a mistyped value (`slots: 1600`), NOT the capacity of any
 machine. How many agents a machine can run is set per machine, in `/etc/kagari-mvi/slots` and in the
 WORKERS column of the targets file. Do not edit these constants to tune a machine.
+MAX_WORKERS must be 9 or less (9 以下): the WORKERS check is a one-digit character class, and
+kagari_mvi_service.py refuses to load otherwise.
 """
 USAGE_LIMIT_EXIT = 3  # exit code: Claude's usage limit stopped the run (#481); not a failure
 TIMEOUT_EXIT = 124  # exit code of `timeout(1)`, also used for a Python-side timeout
@@ -26,4 +28,4 @@ SECONDS_PER_DAY = 86400
 MS_PER_SECOND = 1000.0  # credential timestamps are in milliseconds
 # Safety valves, not capacities (see the module docstring).
 MAX_SLOTS = 16
-MAX_WORKERS = 8
+MAX_WORKERS = 8  # must be 9 or less (9 以下): the WORKERS check is a one-digit character class [1-N] (#602)
