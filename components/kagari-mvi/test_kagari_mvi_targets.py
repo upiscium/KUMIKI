@@ -125,7 +125,7 @@ class TargetsTest(unittest.TestCase):
         with open(log) as handle:
             calls = handle.read().splitlines()
         self.assertEqual(sorted(c.split()[0:3] for c in calls[:2]), [["work-once", "--repo", r] for r in ("a/x", "b/y")])
-        self.assertEqual([c.split()[0:3] for c in calls[2:]], [["cleanup-once", "--repo", r] for r in ("a/x", "b/y")])
+        self.assertEqual([c.split()[0:3] for c in calls[2:]], [[e, "--repo", r] for e in ("update-once", "cleanup-once") for r in ("a/x", "b/y")])
         self.assertIn("work-once --repo a/x --workdir /srv/kagari --allow-actor alice", calls)
         self.assertIn("work-once --repo b/y --workdir /srv/kagari --allow-actor b", calls)
 

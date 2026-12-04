@@ -30,6 +30,7 @@ from kagari_mvi_parse import tail
 from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
+from kagari_mvi_update_pr import UpdateSteps
 import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger  # noqa: E401
 import kagari_mvi_consts as consts, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
@@ -44,7 +45,7 @@ PER_PAGE = 100
 quote_path = lambda value: urllib.parse.quote(value, safe="")  # noqa: E731
 
 
-class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
+class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps):
     slots_path = slots.CONFIG  # the host's N (tests replace it)
 
     def __init__(self, repo: str, run: Runner = subprocess_runner,
@@ -189,7 +190,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps):
             if ready:
                 stage = "ready"
                 try:
-                    self.mark_ready(pr["node_id"])
+                    self.log("#%d PR is already Ready" % number) if pr.get("draft") is False else self.mark_ready(pr["node_id"])  # #604
                 except (CommandError, ValueError, KeyError) as error:  # post the verdicts, then block
                     not_ready, note = error, "\n- ready for review: failed, the PR stays Draft\n"
             stage = "report"
@@ -416,7 +417,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     review = sub.add_parser("review-once", help="review at most one implemented Issue's PR")
     review.add_argument("--reviewer", choices=("claude", "tsumgi"), default="claude")
     cleanup = sub.add_parser("cleanup-once", help="delete branches and directories of merged PRs")
-    for command in (once, work, review, cleanup):
+    updater = sub.add_parser("update-once", help="merge the latest base into runner PRs that fell behind, test, review")
+    for command in (once, work, review, cleanup, updater):
         command.add_argument("--repo", required=True, help="OWNER/REPO")
         command.add_argument("--workdir", required=True, help="directory for clones and worktrees")
         command.add_argument("--agent-user", default="kagari-agent",
@@ -479,10 +481,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return orientation.orientation_once(Worker(args.repo), args.out_dir, args.plan_issue)
         worker = Worker(args.repo, agent_user=args.agent_user, claude=args.claude,
                         agent_config_dir=args.agent_config_dir, reviewer=getattr(args, "reviewer", "claude"))
-        if args.command == "review-once":
-            return worker.review_once(os.path.abspath(args.workdir))
-        if args.command == "cleanup-once":
-            return worker.cleanup_once(os.path.abspath(args.workdir))
+        if args.command in ("review-once", "cleanup-once", "update-once"):
+            return getattr(worker, args.command.replace("-", "_"))(os.path.abspath(args.workdir))
         allowed = [name.strip() for value in args.allow_actor for name in value.split(",")
                    if name.strip()]
         if args.command == "work-once":

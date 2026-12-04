@@ -29,7 +29,7 @@ def workers_of(fields: List[str]) -> int:
 
 
 def loop(cmd: str, targets: str) -> str:
-    """Start every row's WORKERS work-once at once, wait for all, then cleanup-once in order.
+    """Start every row's WORKERS work-once at once, wait for all, then update-once, then cleanup-once, each in order.
 
     Exit USAGE_LIMIT_EXIT, 3 (usage limit, #481) is not a failure; any other non-zero code makes the service fail
     (and is logged with the repository), without stopping any other row or call.
@@ -45,5 +45,7 @@ def loop(cmd: str, targets: str) -> str:
             'repos="$$repos $$r"; n=0; while [ $$n -lt $$k ]; do n=$$((n+1)); ' + work + ' pids="$$pids $$!"; done; '
             'done < ' + targets + '; '
             'for p in $$pids; do wait $$p || rc=1; done; '
+            'for r in $$repos; do %s update-once --repo "$$r" --workdir /srv/kagari </dev/null '
+            '|| [ $$? -eq %s ] || rc=1; done; '
             'for r in $$repos; do %s cleanup-once --repo "$$r" --workdir /srv/kagari </dev/null '
-            '|| [ $$? -eq %s ] || rc=1; done; exit $$rc' % (cmd, USAGE))
+            '|| [ $$? -eq %s ] || rc=1; done; exit $$rc' % (cmd, USAGE, cmd, USAGE))

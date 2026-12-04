@@ -17,6 +17,10 @@ run-once repo *args:
 review-once repo *args:
     {{python}} {{quote(worker)}} review-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
 
+# Merge the latest base into OWNER/REPO's runner PRs that fell behind (no conflict), then test and review (#604).
+update-once repo *args:
+    {{python}} {{quote(worker)}} update-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
+
 # Delete the branches and working directories of OWNER/REPO's merged KAGARI PRs.
 cleanup-once repo *args:
     {{python}} {{quote(worker)}} cleanup-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}

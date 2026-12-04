@@ -346,19 +346,21 @@ class HostTest(HostBase):
         code, calls = self.run_service("a/x alice\nb/y bob", {})  # the last line has no newline
         self.assertEqual(code, 0)
         self.assertEqual(sorted(c.split()[0] for c in calls[:2]), ["work-once"] * 2)  # all work-once, then cleanup-once
-        self.assertEqual(calls[2:], ["cleanup-once --repo a/x --workdir /srv/kagari",
+        self.assertEqual(calls[2:], ["update-once --repo a/x --workdir /srv/kagari",
+                                     "update-once --repo b/y --workdir /srv/kagari",
+                                     "cleanup-once --repo a/x --workdir /srv/kagari",
                                      "cleanup-once --repo b/y --workdir /srv/kagari"])
         self.assertIn("work-once --repo a/x --workdir /srv/kagari --allow-actor alice", calls[:2])
-        for entry in ("work-once", "cleanup-once"):  # usage limit (3): not a failure, nothing skipped
+        for entry in ("work-once", "update-once", "cleanup-once"):  # usage limit (3): not a failure, nothing skipped
             code, calls = self.run_service("a/x alice\nb/y bob\n", {entry: 3})
-            self.assertEqual((code, len(calls)), (0, 4), entry)
-        for entry in ("work-once", "cleanup-once"):  # a failure anywhere fails the service
+            self.assertEqual((code, len(calls)), (0, 6), entry)
+        for entry in ("work-once", "update-once", "cleanup-once"):  # a failure anywhere fails the service
             code, calls = self.run_service("a/x alice\nb/y bob\n", {entry: 1})
-            self.assertEqual((code, len(calls)), (1, 4), entry)
+            self.assertEqual((code, len(calls)), (1, 6), entry)
 
     def test_the_service_skips_comments_and_blank_lines(self):
         code, calls = self.run_service("# a comment\n\na/x alice\n", {})
-        self.assertEqual((code, len(calls)), (0, 2))
+        self.assertEqual((code, len(calls)), (0, 3))
 
     def test_the_unit_texts_follow_the_readme_example(self):
         texts = host.unit_texts()
