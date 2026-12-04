@@ -334,7 +334,7 @@ class AgentSteps:
         outcome = agent_outcome(output, failed)
         if audit:
             records = ledger.read_audit(audit)
-            self.denied = ledger.denied_operations(records, outcome["denied"])
+            self.denied = outcome["denied_ops"] = ledger.denied_operations(records, outcome["denied"])
             outcome["ledger_allowed"] = [r for r in records if r.get("decision") == "allow"]
             self.used = outcome["ledger_allowed"]
             with open(os.path.join(logs, log_name + "-ledger.jsonl"), "w", encoding="utf-8") as handle:

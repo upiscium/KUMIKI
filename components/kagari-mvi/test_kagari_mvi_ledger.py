@@ -167,10 +167,22 @@ class RunTest(unittest.TestCase):
         denied = [{"tool_name": "Bash", "tool_input": {"command": "make deploy @user"}},
                   {"tool_name": "Bash", "tool_input": {"command": "ssh web1 uptime"}},
                   {"tool_name": "Bash", "tool_input": {"command": "ls && curl x"}}]
-        runner = FakeRunner(self.routes(), outputs={
+        inner = FakeRunner(self.routes(), outputs={
             "stream-json": stream("no\nstatus: BLOCKED: ssh denied", denied=denied)})
+
+        def runner(args, cwd=None, input=None, timeout=None):  # the hook's deny records (#578: its own source)
+            if "stream-json" in args:
+                settings = json.loads(next(a for a in args if a.startswith("--settings="))[11:])
+                audit = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].split()[4].strip("'")
+                with open(audit, "a", encoding="utf-8") as handle:
+                    for d in denied:
+                        handle.write(json.dumps({"tool": d["tool_name"], "input": d["tool_input"],
+                                                 "decision": "deny"}) + "\n")
+            return inner(args, cwd, input, timeout)
+
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self.worker(runner, os.path.join(tmp, "none.json")).run_once(["upiscium"], tmp), 1)
+        runner = inner
         comments = [b["body"] for b in runner.api_calls("POST", "repos/o/r/issues/7/comments")]
         self.assertEqual(len(comments), 1)
         self.assertIn("ssh web1 uptime", comments[0])
@@ -359,6 +371,69 @@ class CliTest(unittest.TestCase):
                 with self.subTest(argv=argv), self.assertRaises(ValueError):
                     self.run_cli(path, "add", *argv)
             self.assertFalse(os.path.exists(path))
+
+
+class DenialSourceTest(unittest.TestCase):  # #578
+    HOOK = {"tool": "Bash", "input": {"command": "make deploy"}, "decision": "deny"}
+    WRITE = {"tool_name": "Write", "tool_input": {"file_path": "/tmp/k/marker.txt"}}
+
+    def report(self, audit, claude):
+        return led.denial_report(led.denied_operations(audit, claude), "o/r", 7)
+
+    def test_hook_deny_only_keeps_the_wording_and_candidates(self):  # AC1
+        text = self.report([self.HOOK], [])
+        self.assertIn("Operations denied in this run (no matching permission ledger grant):", text)
+        self.assertIn("--kind bash --match 'make deploy' --scope issue", text)
+        self.assertNotIn("Claude itself", text)
+
+    def test_claude_denial_only_has_its_own_heading_and_no_candidates(self):  # AC2
+        text = self.report([], [self.WRITE])
+        self.assertIn("Operations Claude itself refused in this run", text)
+        self.assertIn("`Write`: `/tmp/k/marker.txt`", text)
+        self.assertNotIn("ledger add", text)
+        self.assertNotIn("no matching permission ledger grant", text)
+        self.assertNotIn("the hook allowed", text)
+
+    def test_hook_allow_then_claude_refusal_says_so_without_candidates(self):  # AC3
+        allow = {"tool": "Write", "input": {"file_path": "/tmp/k/marker.txt"}, "decision": "allow"}
+        text = self.report([allow], [self.WRITE])
+        self.assertIn("the hook allowed this one", text)
+        self.assertNotIn("ledger add", text)
+
+    def test_same_operation_in_both_lists_is_hook_deny_listed_once(self):  # AC4
+        both = {"tool_name": "Bash", "tool_input": {"command": "make deploy"}}
+        ops = led.denied_operations([self.HOOK], [both])
+        self.assertEqual([(o["tool"], o["source"]) for o in ops], [("Bash", "hook")])
+        text = led.denial_report(ops, "o/r", 7)
+        self.assertEqual(text.count("`Bash`: `make deploy`"), 1)
+        self.assertNotIn("Claude itself", text)
+
+    def test_both_sources_get_separate_sections(self):  # AC2
+        text = self.report([self.HOOK], [self.WRITE])
+        self.assertLess(text.index("no matching permission ledger grant"), text.index("Claude itself"))
+        self.assertEqual(text.count("ledger add"), 3)  # the hook's candidates only
+
+    def test_listing_is_capped_at_max_listed(self):  # AC6
+        audit = [{"tool": "Bash", "input": {"command": "make t%d" % i}, "decision": "deny"} for i in range(12)]
+        text = self.report(audit, [])
+        self.assertEqual(text.count("- `Bash`: `make t"), led.MAX_LISTED)
+        self.assertIn("- ... and 2 more", text)
+
+    def test_completed_run_comment_lists_claude_denials_by_name(self):  # AC5
+        routes = RunTest.routes(None)
+        denied = [{"tool_name": "Write", "tool_input": {"file_path": "/tmp/k/b.txt"}}]
+        runner = FakeRunner(routes, outputs={
+            "stream-json": stream("ok\nstatus: COMPLETED", denied=denied), "diff --cached --name-only": " M a.py",
+            "rev-parse HEAD": "abc123\n"})
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = mvi.Worker("o/r", run=runner, log=lambda _: None, ledger_path=os.path.join(tmp, "n.json"))
+            worker.run_once(["upiscium"], tmp)
+        bodies = [b["body"] for b in runner.api_calls("POST", "repos/o/r/issues/70/comments")]
+        report = [b for b in bodies if "test result recorded by the runner" in b]
+        self.assertEqual(len(report), 1)
+        self.assertIn("- denied operations:", report[0])
+        self.assertIn("- claude: `Write`: `/tmp/k/b.txt`", report[0])
+        self.assertNotIn("ledger add", report[0])
 
 
 if __name__ == "__main__":
