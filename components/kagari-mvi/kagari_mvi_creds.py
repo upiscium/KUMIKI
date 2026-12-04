@@ -5,6 +5,7 @@ import json
 import time
 from typing import Any, List
 
+import kagari_mvi_consts as consts
 from kagari_mvi_exec import CommandError
 
 RUNNER, AGENT = "kagari-runner", "kagari-agent"
@@ -17,7 +18,7 @@ def credentials(self: Any) -> List[str]:
     elif not self.ok(["sudo", "-n", "-u", RUNNER, "-H", "gh", "auth", "status"]):
         found.append("GitHub credential for %s: not set (log in by hand; not installed)" % RUNNER)
     try:
-        helped = self.run(["sudo", "-n", "-u", AGENT, "-H", "--", "sh", "-lc", "claude --help"], timeout=60)
+        helped = self.run(["sudo", "-n", "-u", AGENT, "-H", "--", "sh", "-lc", "claude --help"], timeout=consts.HELP_TIMEOUT_SECONDS)
         if "--restricted" not in helped:
             found.append("Claude Code for %s: no --restricted option (update it by hand; not updated)" % AGENT)
     except CommandError:
@@ -28,16 +29,16 @@ def credentials(self: Any) -> List[str]:
             oauth = json.load(handle)["claudeAiOauth"]
         # The login ends with the refresh token; the access token is renewed by itself.
         if "refreshTokenExpiresAt" not in oauth:
-            access = float(oauth["expiresAt"]) / 1000.0
+            access = float(oauth["expiresAt"]) / consts.MS_PER_SECOND
             found.append("Claude login for %s: expiry unknown (access token expiry %s UTC is not the login expiry; it is renewed by itself)"
                          % (AGENT, time.strftime("%Y-%m-%d %H:%M", time.gmtime(access))))
             return found
-        expires = float(oauth["refreshTokenExpiresAt"]) / 1000.0
+        expires = float(oauth["refreshTokenExpiresAt"]) / consts.MS_PER_SECOND
         left = expires - self.now()
         if left < 0:
             found.append("Claude login for %s: expired (log in again by hand)" % AGENT)
-        elif left < 7 * 86400:
-            found.append("warning: Claude login for %s: expires in %d days (log in again by hand)" % (AGENT, int(left // 86400)))
+        elif left < consts.LOGIN_WARN_DAYS * consts.SECONDS_PER_DAY:
+            found.append("warning: Claude login for %s: expires in %d days (log in again by hand)" % (AGENT, int(left // consts.SECONDS_PER_DAY)))
         else:
             found.append("Claude login for %s: valid until %s UTC" % (AGENT, time.strftime("%Y-%m-%d %H:%M", time.gmtime(expires))))
     except (OSError, ValueError, KeyError, TypeError):

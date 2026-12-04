@@ -22,6 +22,7 @@ import shlex
 import sys
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
+import kagari_mvi_consts as consts
 import kagari_mvi_shell as shell
 
 LEDGER = "~/.local/state/kagari-mvi/ledger.json"
@@ -55,7 +56,7 @@ def broad_edit_match(match: str) -> bool:
         if any(c in part for c in GLOB_CHARS):
             break
         fixed += 1
-    return "**" in match or (any(c in match for c in GLOB_CHARS) and fixed < 2)
+    return "**" in match or (any(c in match for c in GLOB_CHARS) and fixed < consts.MIN_FIXED_DIRS)
 
 
 def default_path() -> str:
@@ -297,7 +298,7 @@ def add(path: str, kind: str, match: str, scope: str, repo: Optional[str], issue
         raise ValueError("an edit grant is an absolute path or glob")
     elif kind == "edit" and broad_edit_match(match):
         raise ValueError("an edit --match is too broad (`/*`, `**`, or a glob without two fixed directories)")
-    grant: Grant = {"id": secrets.token_hex(4), "kind": kind, "match": value, "scope": scope,
+    grant: Grant = {"id": secrets.token_hex(consts.GRANT_ID_BYTES), "kind": kind, "match": value, "scope": scope,
                     "repo": repo if scope != "host" else None, "issue": issue if scope == "issue" else None,
                     "expires": stamp(now + datetime.timedelta(days=days)), "created": stamp(now),
                     "reason": reason.strip(), "revoked": None}
@@ -366,7 +367,8 @@ def add_parsers(sub: Any) -> None:
     one.add_argument("--scope", choices=SCOPES, default="issue")
     one.add_argument("--repo", help="OWNER/REPO (scope issue or repo)")
     one.add_argument("--issue", type=int, help="Issue number (scope issue)")
-    one.add_argument("--days", type=int, default=30, help="valid for this many days (default 30)")
+    one.add_argument("--days", type=int, default=consts.GRANT_DAYS_DEFAULT,
+                     help="valid for this many days (default %d)" % consts.GRANT_DAYS_DEFAULT)
     one.add_argument("--reason", required=True)
     commands.add_parser("revoke", help="stop using a grant").add_argument("id")
     commands.add_parser("list", help="show grants").add_argument("--all", action="store_true",

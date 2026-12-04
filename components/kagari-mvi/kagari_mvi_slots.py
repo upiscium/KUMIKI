@@ -13,10 +13,11 @@ import fcntl
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import kagari_mvi_consts as consts
 import kagari_mvi_lock as lock
 
 CONFIG = "/etc/kagari-mvi/slots"
-MAX_SLOTS = 16
+MAX_SLOTS = consts.MAX_SLOTS  # a typo guard, not a capacity (kagari_mvi_consts.py)
 
 
 def read_slots(path: str, log: Callable[[str], None]) -> int:

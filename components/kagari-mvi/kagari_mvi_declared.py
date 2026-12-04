@@ -11,6 +11,7 @@ import fnmatch
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+import kagari_mvi_consts as consts
 import kagari_mvi_ledger as ledger
 import kagari_mvi_shell as shell
 from kagari_mvi_issue import section_text
@@ -130,7 +131,7 @@ def report(commands: List[str], allowed: List[Dict[str, Any]]) -> str:
         return ""
     clean = lambda text: ledger.quiet(str(text)[:200].replace("`", "'").replace("\n", " "))  # noqa: E731
     lines = ["", "Operations allowed by this Issue's declaration (`### 追加で許可する操作`, this run only):", ""]
-    lines += ["- `%s`" % clean(command) for command in commands[:ledger.MAX_LISTED * 2]]
+    lines += ["- `%s`" % clean(command) for command in commands[:ledger.MAX_LISTED * consts.LISTED_COMMAND_FACTOR]]
     used = [r for r in allowed if str(r.get("grant", "")).startswith("issue-") and "-decl-" in str(r.get("grant"))]
     lines += ["", "Declared operations actually used (audit):", ""]
     lines += ["- `%s`" % clean(ledger.describe(r.get("tool", ""), r.get("input") or {})) for r in used[:20]] or ["- none"]

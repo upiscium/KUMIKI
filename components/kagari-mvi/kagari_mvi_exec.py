@@ -13,6 +13,7 @@ import shutil
 import subprocess
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+import kagari_mvi_consts as consts
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
 import kagari_mvi_tsumgi as tsumgi
@@ -54,7 +55,7 @@ TEST_TIMEOUT = 1800
 AGENT_SCRIPT = 'cd "$1" && umask 002 && shift && exec "$@"'
 # Tests: no login shell (agent-written ~/.profile is ignored) and a throwaway HOME.
 TEST_SCRIPT = ('cd "$1" && umask 002 && HOME=$(mktemp -d) && export HOME && '
-               'exec timeout -k 10 "$3" sh -c "$2" 2>&1')  # $2 command, $3 seconds
+               'exec timeout -k %d "$3" sh -c "$2" 2>&1' % consts.KILL_GRACE_SECONDS)  # $2 command, $3 seconds
 AGENT_RULES = """You implement exactly one GitHub Issue for the KAGARI MVI worker.
 - Implement only what the Issue asks. Edit files in the current directory only.
 - You may run shell commands (build, lint, tests). Do not commit: the host commits
@@ -113,11 +114,11 @@ def subprocess_runner(args: Sequence[str], cwd: Optional[str] = None,
                               text=True, env=_command_env(), timeout=timeout, start_new_session=True,
                               stdin=subprocess.DEVNULL if input is None else None)
     except FileNotFoundError:
-        raise CommandError(args, 127, "command not found: %s (install it first)" % args[0])
+        raise CommandError(args, consts.NOT_FOUND_EXIT, "command not found: %s (install it first)" % args[0])
     except subprocess.TimeoutExpired as error:
         partial = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part
                           for part in (error.stdout, error.stderr) if part)
-        raise CommandError(args, 124, partial + "\ntimed out after %ss" % timeout)
+        raise CommandError(args, consts.TIMEOUT_EXIT, partial + "\ntimed out after %ss" % timeout)
     if proc.returncode != 0:
         raise CommandError(args, proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
     return proc.stdout
@@ -175,7 +176,7 @@ exit 0'''
 
 def new_mark(slug: str, number: Any, stage: str) -> str:
     """`<slug>:<issue>:<stage>:<random>`; the random part is new for every call (every run)."""
-    return "%s:%s:%s:%s" % (slug, number, stage, secrets.token_hex(8))
+    return "%s:%s:%s:%s" % (slug, number, stage, secrets.token_hex(consts.RUN_TOKEN_BYTES))
 
 
 class Blocked(Exception):
@@ -246,7 +247,8 @@ class AgentSteps:
                             "sh", path, self.agent_user])
         except Exception as error:  # noqa: BLE001 - nothing was started: report it as an environment problem
             raise Blocked("Could not create the declared `edit` directory `%s`: %s" % (path, error))
-        refused = [line[6:] for line in (out or "").splitlines() if line.startswith("BLOCK ")]
+        refused = [line[len(consts.BLOCK_PREFIX):] for line in (out or "").splitlines()
+                   if line.startswith(consts.BLOCK_PREFIX)]
         if refused:
             raise Blocked("The declared `edit` directory `%s` cannot be used: %s. Remove or fix it, or declare "
                           "another path." % (path, refused[0]))
@@ -324,7 +326,7 @@ class AgentSteps:
         failed = False
         try:
             output = self.run(self.as_agent(cwd, bounded(AGENT_TIMEOUT) + argv, mark), input=prompt,
-                              timeout=AGENT_TIMEOUT + 60)
+                              timeout=AGENT_TIMEOUT + consts.OUTER_GRACE_SECONDS)
         except CommandError as error:
             output, failed = error.output, True
         logs = os.path.join(workdir, "logs", self.slug)
@@ -396,7 +398,7 @@ class AgentSteps:
         try:
             mark = new_mark(self.slug, number, "test")
             return 0, self.run(self.as_agent(verify, [test, str(TEST_TIMEOUT)], mark, login=False),
-                               timeout=TEST_TIMEOUT + 60)
+                               timeout=TEST_TIMEOUT + consts.OUTER_GRACE_SECONDS)
         except CommandError as error:
             return error.code, error.output
 
@@ -429,4 +431,4 @@ REVIEW_RULES = """You are an independent reviewer of one pull request (KAGARI MV
 
 def bounded(seconds: int) -> List[str]:
     """sudo does not relay SIGKILL: stop the agent-side process tree from inside."""
-    return ["timeout", "-k", "10", str(seconds)]
+    return ["timeout", "-k", str(consts.KILL_GRACE_SECONDS), str(seconds)]
