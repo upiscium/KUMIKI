@@ -23,10 +23,13 @@ class FakeSystem:
         self.claude_help = "Usage: claude [--restricted]"
         self.claude_calls, self.git_fails = [], False
         self.owners, self.remote, self.service_state = {}, host.KUMIKI_URL, "inactive"
+        self.children, self.child_fails = [], False  # `python3 <checkout>/.../kagari_mvi.py install ...` (#598)
 
     def __call__(self, args, cwd=None, input=None, timeout=None):
         args = list(args)
         name, last = args[0], args[-1]
+        if name == "python3":
+            return self.child(args)
         if name == "getent":
             if last not in (self.users if args[1] == "passwd" else self.groups):
                 raise CommandError(args, 2, "")
@@ -84,6 +87,23 @@ class FakeSystem:
             with open(os.path.join(last, "README"), "w") as handle:  # a regular file next to .git
                 handle.write("x")
         return ""
+
+
+    def child(self, args):
+        """The new checkout's code: a separate Host, which reads --slots and --kumiki-ref itself."""
+        self.children.append(args)
+        if self.child_fails:
+            raise CommandError(args, 1, "boom")
+        rest = args[3:]
+        pick = lambda flag: rest[rest.index(flag) + 1] if flag in rest else None  # noqa: E731
+        slots = pick("--slots")
+        lines = []
+        child = host.Host(self.root, run=self, out=lines.append, kumiki_ref=pick("--kumiki-ref"),
+                          slots=int(slots) if slots else None)
+        code = child.install()
+        if code:
+            raise CommandError(args, code, "\n".join(lines))
+        return "\n".join(lines)
 
 
 class HostBase(unittest.TestCase):
