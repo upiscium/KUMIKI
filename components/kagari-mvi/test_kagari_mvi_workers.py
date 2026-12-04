@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 import kagari_mvi as mvi
+import kagari_mvi_consts as consts
 import kagari_mvi_host as host
 import kagari_mvi_service as service
 import kagari_mvi_targets as targets
@@ -16,11 +17,12 @@ CMD = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % host.CHECKOUT
 
 class WorkersParseTest(unittest.TestCase):
     def test_three_rows_give_1_2_and_0_workers(self):
-        rows = ["a/x alice", "b/y bob 2", "c/z carol 9"]
+        rows = ["a/x alice", "b/y bob 2", "c/z carol %d" % (consts.MAX_WORKERS + 1)]
         self.assertEqual([service.workers_of(targets.entry(r)) for r in rows], [1, 2, 0])
 
     def test_the_bounds_and_odd_values(self):
-        for value, want in (("1", 1), ("8", 8), ("0", 0), ("9", 0), ("10", 0), ("-1", 0), ("x", 0), ("01", 0), ("2.0", 0)):
+        for value, want in (("1", 1), (str(consts.MAX_WORKERS), consts.MAX_WORKERS), ("0", 0),
+                            (str(consts.MAX_WORKERS + 1), 0), (str(consts.MAX_WORKERS * 10), 0), ("-1", 0), ("x", 0), ("01", 0), ("2.0", 0)):
             self.assertEqual(service.workers_of(["o/r", "a", value]), want, value)
         self.assertEqual(service.workers_of(["o/r", "a", "2", "extra"]), 0)
         self.assertEqual(service.workers_of(["o/r"]), 1)
@@ -70,12 +72,12 @@ class ServiceRunTest(unittest.TestCase):
         self.assertIn("work-once failed (exit 1): a/x", err)
 
     def test_usage_limit_exit_3_is_a_success(self):
-        code, calls, _ = self.run_service("a/x alice\nb/y bob 2\n", {"work-once b/y": 3, "cleanup-once a/x": 3})
+        code, calls, _ = self.run_service("a/x alice\nb/y bob 2\n", {"work-once b/y": consts.USAGE_LIMIT_EXIT, "cleanup-once a/x": consts.USAGE_LIMIT_EXIT})
         self.assertEqual((code, len(calls)), (0, 8))
 
     def test_an_invalid_row_is_logged_not_run_and_the_others_run(self):
-        code, calls, err = self.run_service("a/x alice 9\nb/y bob\nc/z c 2 extra\n")
-        self.assertIn("invalid WORKERS, row not run: a/x alice 9", err)
+        code, calls, err = self.run_service("a/x alice %d\nb/y bob\nc/z c 2 extra\n" % (consts.MAX_WORKERS + 1))
+        self.assertIn("invalid WORKERS, row not run: a/x alice %d" % (consts.MAX_WORKERS + 1), err)
         self.assertIn("row not run: c/z c 2 extra", err)
         self.assertEqual([c.split()[:3] for c in calls if not c.startswith("end")],
                          [["start", "work-once", "--repo"], ["cleanup-once", "--repo", "b/y"]])
@@ -131,7 +133,7 @@ class RegisterWorkersTest(unittest.TestCase):
             self.assertEqual(handle.read(), "# note\nold/r alice\n")
 
     def test_workers_out_of_range_is_refused_before_anything_is_written(self):
-        for value in (0, 9, -1):
+        for value in (0, consts.MAX_WORKERS + 1, -1):
             with self.assertRaises(ValueError):
                 self.register("o/r", workers=value)
         self.assertFalse(os.path.exists(self.listing))
@@ -143,7 +145,7 @@ class RegisterWorkersTest(unittest.TestCase):
     def test_status_shows_the_workers_of_every_row(self):
         os.makedirs(os.path.dirname(self.listing))
         with open(self.listing, "w") as handle:
-            handle.write("a/x alice\nb/y bob 2\nc/z c 9\n")
+            handle.write("a/x alice\nb/y bob 2\nc/z c %d\n" % (consts.MAX_WORKERS + 1))
         lines = []
         host.Host(root=self.root, out=lines.append).status()
         self.assertIn("target     a/x (actor alice, workers 1)", lines)

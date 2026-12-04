@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from typing import List
 
+import kagari_mvi_consts as consts
 from kagari_mvi_exec import UsageLimit
 
-LIMIT_EXIT_CODE = 3
+LIMIT_EXIT_CODE = consts.USAGE_LIMIT_EXIT
 
 
 class LimitSteps:

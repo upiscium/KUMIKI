@@ -12,6 +12,8 @@ import re
 import shlex
 from typing import List, Optional, Tuple
 
+import kagari_mvi_consts as consts
+
 # Always denied, whatever the ledger says (no grant can allow them for now): a speed bump, not a boundary
 # (python3 -c can still reach the network).
 DENIED_COMMANDS = ("curl", "wget", "gh", "git push", "git remote", "ssh", "scp", "sudo", "su",
@@ -204,7 +206,7 @@ def mask_single_quotes(command: str) -> str:
 def command_denied(command: str, depth: int = 0) -> Optional[str]:
     """The DENIED_COMMANDS entry a command runs, also behind wrappers, `bash -c` and `$(...)`.
     What cannot be parsed counts as denied."""
-    if depth > 5:
+    if depth > consts.SHELL_MAX_DEPTH:
         return "unparsable"
     command = mask_single_quotes(strip_heredocs(command))
     try:

@@ -14,6 +14,7 @@ import shutil
 import time
 from typing import Callable, Dict, List, Optional, Sequence
 
+import kagari_mvi_consts as consts
 import kagari_mvi_creds as creds
 import kagari_mvi_service as service
 import kagari_mvi_slots as slots_mod
@@ -51,8 +52,8 @@ class Host:
                  now: Callable[[], float] = time.time, slots: Optional[int] = None) -> None:
         if kumiki_ref and kumiki_ref.startswith("-"):
             raise ValueError("the KUMIKI revision must not start with `-`: %s" % kumiki_ref)
-        if slots is not None and not 1 <= slots <= 16:
-            raise ValueError("--slots must be from 1 to 16: %r" % slots)
+        if slots is not None and not 1 <= slots <= consts.MAX_SLOTS:
+            raise ValueError("--slots must be from 1 to %d: %r" % (consts.MAX_SLOTS, slots))
         self.root, self.run, self.out = root, run, out
         self.asked_slots = slots  # what the caller gave (reinstall passes it on to the new code)
         self.kumiki_url, self.now = kumiki_url, now
@@ -227,7 +228,7 @@ class Host:
         try:
             with open(self.p(RECEIPT), encoding="utf-8") as handle:
                 count = json.load(handle).get("slots")
-            return count if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= 16 else None
+            return count if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= consts.MAX_SLOTS else None
         except (OSError, ValueError, AttributeError):
             return None
 

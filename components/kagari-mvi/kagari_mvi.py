@@ -31,7 +31,7 @@ from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger  # noqa: E401
-import kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
+import kagari_mvi_consts as consts, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -412,7 +412,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     work.add_argument("--allow-actor", action="append", required=True,
                       help="login allowed to add kagari:approved (repeat or comma-separate)")
     work.add_argument("--reviewer", choices=("claude", "tsumgi"), default="claude")
-    work.add_argument("--max-issues", type=int, default=3, help="most Issues per call (default 3)")
+    work.add_argument("--max-issues", type=int, default=consts.MAX_ISSUES_DEFAULT, help="most Issues per call (default %d)" % consts.MAX_ISSUES_DEFAULT)
     review = sub.add_parser("review-once", help="review at most one implemented Issue's PR")
     review.add_argument("--reviewer", choices=("claude", "tsumgi"), default="claude")
     cleanup = sub.add_parser("cleanup-once", help="delete branches and directories of merged PRs")
@@ -430,7 +430,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     register = sub.add_parser("register", help="add OWNER/REPO to the host's target list and create its labels")
     register.add_argument("target", metavar="OWNER/REPO")
     register.add_argument("--allow-actor", action="append", help="login allowed to approve (default: OWNER)")
-    register.add_argument("--workers", type=int, help="work-once processes started at once for it (1..8, default 1)")
+    register.add_argument("--workers", type=int, help="work-once processes started at once for it (1..%d, default 1)" % consts.MAX_WORKERS)
     ledger.add_parsers(sub)
     sub.add_parser("unregister", help="remove OWNER/REPO from the target list only").add_argument("target")
     host = [sub.add_parser(name, help=text) for name, text in (
@@ -443,7 +443,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     host[0].add_argument("--adopt", action="store_true", help="record existing things that match into the receipt")
     for each in (host[0], host[4]):
         each.add_argument("--kumiki-ref", help="KUMIKI revision to pin (default: the one in the receipt, else main)")
-        each.add_argument("--slots", type=int, help="agents allowed at once, 1-16 (default: the receipt's, else 1)")
+        each.add_argument("--slots", type=int, help="agents allowed at once, 1-%d (default: the receipt's, else 1)" % consts.MAX_SLOTS)
     host[2].add_argument("--purge", action="store_true", help="also remove users, group and /srv/kagari")
     return parser.parse_args(argv)
 

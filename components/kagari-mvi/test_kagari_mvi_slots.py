@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import kagari_mvi as mvi  # noqa: E402
+import kagari_mvi_consts as consts  # noqa: E402
 import kagari_mvi_host as host  # noqa: E402
 import kagari_mvi_lock as lock  # noqa: E402
 import kagari_mvi_slots as slots  # noqa: E402
@@ -97,7 +98,7 @@ class SlotLockTest(SlotBase):
         lines = []
         self.assertEqual(slots.read_slots(self.config, lines.append), 3)
         self.assertEqual(lines, [])
-        for text in (None, "", "\n", "abc", "2.5", "0", "17", "-1", "２"):
+        for text in (None, "", "\n", "abc", "2.5", "0", str(consts.MAX_SLOTS + 1), "-1", "２"):
             with self.subTest(text=text):
                 if text is None:
                     if os.path.exists(self.config):
@@ -245,7 +246,7 @@ class SlotHostTest(unittest.TestCase):
         self.assertNotIn("conf:" + host.SLOTS, self.receipt()["items"])
 
     def test_a_bad_slots_value_is_refused(self):
-        for value in (0, 17, -1):
+        for value in (0, consts.MAX_SLOTS + 1, -1):
             with self.assertRaises(ValueError):
                 self.make(slots=value)
 

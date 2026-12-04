@@ -5,7 +5,9 @@ review-once, which reads it directly, so the lagging label search cannot hide it
 """
 from typing import Any
 
-USAGE_LIMIT = 3
+import kagari_mvi_consts as consts
+
+USAGE_LIMIT = consts.USAGE_LIMIT_EXIT
 
 
 def work_once(worker: Any, allowed: Any, workdir: str, max_issues: int) -> int:
