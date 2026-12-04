@@ -378,7 +378,7 @@ WantedBy=timers.target
 - `DENIED_COMMANDS`（`curl`・`wget`・`gh`・`git push`・`ssh` など）は、Claude の `permissions.deny` に入れ、hook も拒否する。環境変数の接頭辞（`FOO=1 curl`）・`env`/`time`/`xargs` などのラッパー・`bash -c`・`$(...)`・バッククォート・`git -C . push` の中も見る。解析できないものは拒否側に倒す。hook の allow が deny ルールに勝つかは、実機で未確認のため、当面は deny を優先し、`DENIED_COMMANDS` の許可（`ssh` の `--kind ssh` を含む）は `ledger add` が受け付けない。`--match '*'` も、広すぎる edit の `--match`（`/*` など）も受け付けない。保護ファイルへの edit は、許可があっても hook が拒否する。
 - Bash は構文として照合する。`&&` `;` `|` `&`・リダイレクト・`$(...)`・解析できないコマンドは、台帳に一致しても自動では許可しない。語の途中の `#` はコメントにしない（`ls a#b && curl x` は複合コマンド）。`ssh` の判定は、`-o ProxyCommand` / `LocalCommand` / `PermitLocalCommand` / `KnownHostsCommand` / `ProxyJump` と `-J`・`-F`・`-S`・`-W` を自動許可しない。
 - `grants.json` と audit は、symlink を辿らず、既存のものを消してから作る（`O_NOFOLLOW`）。`ledger` は root か `kagari-runner` 以外では止まる。blocked コメントに書くコマンドは、`@` の後ろにゼロ幅スペースを入れ、通知が飛ばないようにする。台帳が壊れている（JSON として読めない）と、run-once はその Issue を `blocked` にして止まる。
-- 一致しない操作は今までどおり拒否され、`blocked` のコメント 1 件に、拒否した操作と登録できる許可の候補（有効範囲ごと）を書く。人間の回答を待つ仕組みは段階 2。
+- 一致しない操作は今までどおり拒否され、`blocked` のコメント 1 件に、拒否した操作を出どころごとの見出しで書く（#578）。hook の deny（見出し `Operations denied in this run (no matching permission ledger grant):`）には、登録できる許可の候補（有効範囲ごと）を付ける。Claude 本体の denial（見出し `Operations Claude itself refused in this run …`。`--restricted` の閉じ込めや権限の既定など）には、台帳の許可では通らない可能性があるので候補を付けず、hook が `allow` を記録した操作なら「the hook allowed this one」と書く。同じ操作が両方にあるときは hook の deny だけを 1 回載せる。`blocked` にならない実行でも、拒否された操作（出どころ・ツール・対象）を、ランナーのコメントの `denied operations:` に載せる。人間の回答を待つ仕組みは段階 2。
 - 台帳の処理は `kagari_mvi_ledger.py`（台帳・判定・CLI）と `kagari_mvi_shell.py`（Bash の解析）に分けた。`kagari_mvi_exec.py` と `kagari_mvi.py` は上限（500 行）に収まるため、分けた理由は責務の分離だけである。
 
 ## `run-once` の動作

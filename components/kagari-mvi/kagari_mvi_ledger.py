@@ -216,14 +216,24 @@ def describe(tool: str, tool_input: Dict[str, Any]) -> str:
 
 
 def denied_operations(audit: List[Dict[str, Any]], claude_denials: Sequence[Any]) -> List[Dict[str, Any]]:
-    """Operations refused in a run, once each: from the hook's audit and Claude's own denial list."""
+    """Operations refused in a run, once each, with the source: "hook" (the hook's deny, which wins when both
+    refused it) or "claude" (Claude itself; `hook_allowed` when the audit has an allow for the same operation)."""
     found: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    items = [(r.get("tool"), r.get("input")) for r in audit if r.get("decision") == "deny"]
-    items += [(d.get("tool_name"), d.get("tool_input")) for d in claude_denials if isinstance(d, dict)]
-    for tool, tool_input in items:
+    allowed = set()
+    for r in audit:
+        if isinstance(r.get("tool"), str) and isinstance(r.get("input"), dict):
+            if r.get("decision") == "deny":
+                found.setdefault((r["tool"], describe(r["tool"], r["input"])),
+                                 {"tool": r["tool"], "input": r["input"], "source": "hook"})
+            elif r.get("decision") == "allow":
+                allowed.add((r["tool"], describe(r["tool"], r["input"])))
+    for d in claude_denials:
+        tool, tool_input = (d.get("tool_name"), d.get("tool_input")) if isinstance(d, dict) else (None, None)
         if isinstance(tool, str) and isinstance(tool_input, dict):
-            found.setdefault((tool, describe(tool, tool_input)), {"tool": tool, "input": tool_input})
-    return list(found.values())
+            key = (tool, describe(tool, tool_input))
+            found.setdefault(key, {"tool": tool, "input": tool_input, "source": "claude",
+                                   "hook_allowed": key in allowed})
+    return sorted(found.values(), key=lambda op: op["source"] != "hook")  # hook's first (stable)
 
 
 def candidate(op: Dict[str, Any]) -> Optional[Tuple[str, str]]:
@@ -244,15 +254,39 @@ def quiet(text: str) -> str:
     return text.replace("@", "@\u200b")
 
 
+HEADINGS = {
+    "hook": "Operations denied in this run (no matching permission ledger grant):",
+    "claude": "Operations Claude itself refused in this run (such as the `--restricted` confinement or the "
+              "permission defaults; a ledger grant may not allow them):"}
+
+
+def denied_list(ops: List[Dict[str, Any]]) -> str:
+    """Short list for the runner's comment when the run was not blocked: source, tool and target of each."""
+    rows = ["- %s: `%s`: `%s`" % (op.get("source", "hook"), op["tool"], quiet(
+        describe(op["tool"], op["input"]).replace("`", "'").replace("\n", " ")[:300])) for op in ops[:MAX_LISTED]]
+    if len(ops) > MAX_LISTED:
+        rows.append("- ... and %d more" % (len(ops) - MAX_LISTED))
+    return "- denied operations:\n" + "\n".join("  " + row for row in rows) + "\n" if rows else ""
+
+
 def denial_report(ops: List[Dict[str, Any]], repo: str, issue: int) -> str:
     """One comment section: what was refused and the grants that could be registered (with scopes)."""
     if not ops:
         return ""
-    lines = ["", "Operations denied in this run (no matching permission ledger grant):", ""]
+    lines: List[str] = []
+    heading = None
     for op in ops[:MAX_LISTED]:
+        source = op.get("source", "hook")
+        if source != heading:
+            heading = source
+            lines += ["", HEADINGS[source], ""]
         text = describe(op["tool"], op["input"]).replace("`", "'").replace("\n", " ")[:300]
         text = quiet(text)
         lines.append("- `%s`: `%s`" % (op["tool"], text))
+        if source == "claude":  # a ledger grant may not change Claude's own refusal: no candidates
+            if op.get("hook_allowed"):
+                lines.append("  - the hook allowed this one (a ledger grant matched), but Claude refused it")
+            continue
         found = candidate(op)
         if found is None:
             lines.append("  - no grant can allow this one (a denied command such as curl, ssh or git push, a compound "
