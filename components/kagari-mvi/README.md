@@ -2,7 +2,7 @@
 
 ADR-0007 の MVI 経路で動く worker です。承認された Issue を 1 件取り、Claude Code に実装させます。その後、テストを実行し直し、Draft PR を作ります（`run-once`）。Draft PR ができた Issue は、別の Claude セッションが受入条件ごとにレビューします（`review-once`）。
 
-- **構成**：1 ファイルあたり、本体は 500 行以内、テスト（`test_*.py`）は 800 行以内に保ちます。`just mvi::test` の `LineLimitTest` がこの上限を確かめます。超える場合は責任の単位でファイルを分け、理由を PR に書きます（ADR-0010 追補 2026-11-16。それまでの、本体 2 ファイルの合計に対する上限から変更）。本体は責任の単位で分けています（#490。動作は変えていません）：`kagari_mvi.py` が `Worker`（GitHub の呼び出し）と CLI、`kagari_mvi_state.py` がラベル・承認・Ready の判定、`kagari_mvi_issue.py` が Issue 本文の読み取り、`kagari_mvi_exec.py` が Claude・テスト・commit の処理、`kagari_mvi_parse.py` が Claude とレビュアーの出力の読み取り、`kagari_mvi_report.py` がコメントの文面、`kagari_mvi_cleanup.py` が merge 後の片付け（`cleanup-once`）、`kagari_mvi_host.py` がホストの導入・状態・削除（ADR-0012）、`kagari_mvi_limit.py` が利用上限、`kagari_mvi_tsumgi.py` が TSUMGI の呼び出しを受け持ちます。import の向きは上から下だけです：`kagari_mvi.py` が `exec`・`state`・`issue`・`parse`・`report`・`cleanup`・`limit`・`host` を使い、`kagari_mvi_exec.py` が `issue`・`parse`・`report` を、`kagari_mvi_host.py` が `exec` を、`cleanup` と `limit` が `exec` を、`report` が `parse` を使います。`state`・`issue`・`parse` は何も import しません。`kagari_mvi.py` と `kagari_mvi_exec.py` は、移した名前を再公開するので、元のモジュールからも import できます。テストは、`test_kagari_mvi.py`（Issue の選択・承認・本文と申告の読み取り・TSUMGI・行数の上限）、`test_kagari_mvi_run.py`（`run-once`）、`test_kagari_mvi_review.py`（`review-once`）、`test_kagari_mvi_cleanup.py`（Ready 化と `cleanup-once`）に分け、共通の偽の runner と Issue の見本は `kagari_mvi_testkit.py` に置きます。`just mvi::test` と `python3 components/kagari-mvi/test_kagari_mvi.py` は、どちらもすべてのテストのファイルを実行します。使うのは、Python の標準ライブラリと、subprocess から呼ぶ `gh api`（REST）・`git`・`sudo`・`claude` だけです。GraphQL は、Issue 本文を最後に編集した時刻を取る所（User 判断 2026-11-14）と、PR を Draft から Ready にする所（#432）の 2 か所だけで使います。どちらも REST に同じ機能が無いためです。
+- **構成**：1 ファイルあたり、本体は 500 行以内、テスト（`test_*.py`）は 800 行以内に保ちます。`just mvi::test` の `LineLimitTest` がこの上限を確かめます。超える場合は責任の単位でファイルを分け、理由を PR に書きます（ADR-0010 追補 2026-11-16。それまでの、本体 2 ファイルの合計に対する上限から変更）。本体は責任の単位で分けています（#490。動作は変えていません）：`kagari_mvi.py` が `Worker`（GitHub の呼び出し）と CLI、`kagari_mvi_state.py` がラベル・承認・Ready の判定、`kagari_mvi_issue.py` が Issue 本文の読み取り、`kagari_mvi_exec.py` が Claude・テスト・commit の処理、`kagari_mvi_parse.py` が Claude とレビュアーの出力の読み取り、`kagari_mvi_report.py` がコメントの文面、`kagari_mvi_cleanup.py` が merge 後の片付け（`cleanup-once`）、`kagari_mvi_update_pr.py` が base が進んだ PR の更新（`update-once`、#604）、`kagari_mvi_host.py` がホストの導入・状態・削除（ADR-0012）、`kagari_mvi_limit.py` が利用上限、`kagari_mvi_tsumgi.py` が TSUMGI の呼び出しを受け持ちます。import の向きは上から下だけです：`kagari_mvi.py` が `exec`・`state`・`issue`・`parse`・`report`・`cleanup`・`limit`・`host` を使い、`kagari_mvi_exec.py` が `issue`・`parse`・`report` を、`kagari_mvi_host.py` が `exec` を、`cleanup` と `limit` が `exec` を、`report` が `parse` を使います。`state`・`issue`・`parse` は何も import しません。`kagari_mvi.py` と `kagari_mvi_exec.py` は、移した名前を再公開するので、元のモジュールからも import できます。テストは、`test_kagari_mvi.py`（Issue の選択・承認・本文と申告の読み取り・TSUMGI・行数の上限）、`test_kagari_mvi_run.py`（`run-once`）、`test_kagari_mvi_review.py`（`review-once`）、`test_kagari_mvi_cleanup.py`（Ready 化と `cleanup-once`）、`test_kagari_mvi_update_pr.py`（`update-once`）に分け、共通の偽の runner と Issue の見本は `kagari_mvi_testkit.py` に置きます。`just mvi::test` と `python3 components/kagari-mvi/test_kagari_mvi.py` は、どちらもすべてのテストのファイルを実行します。使うのは、Python の標準ライブラリと、subprocess から呼ぶ `gh api`（REST）・`git`・`sudo`・`claude` だけです。GraphQL は、Issue 本文を最後に編集した時刻を取る所（User 判断 2026-11-14）と、PR を Draft から Ready にする所（#432）の 2 か所だけで使います。どちらも REST に同じ機能が無いためです。
 - **TSUMGI の直接呼び出し**（#434、ADR-0010 D1）：編集を伴わない Leaf（今はレビュー）が使う TSUMGI の呼び出しは、`kagari_mvi_tsumgi.py` に分けています。分けたときは、本体 2 ファイルが当時の合計の上限に達していました（ADR-0010 Consequences）。
 - **状態の持ち方**：状態は GitHub Issue のラベルだけで持ちます（ADR-0007 D2）。DB、ref、ローカルの状態ファイルは使いません。既存の dispatch 経路と metadata にも依存しません。
 - **実行の単位**：1 回の実行で処理する Issue は最大 1 件です。systemd timer などから定期的に呼ぶ前提です。
@@ -267,6 +267,7 @@ just mvi::review-once OWNER/REPO     # implemented の Issue の PR を最大 1 
 just mvi::review-once OWNER/REPO --reviewer tsumgi   # レビューを TSUMGI（別系統のモデル）で行う
 python3 components/kagari-mvi/kagari_mvi.py work-once --repo OWNER/REPO --workdir /srv/kagari --allow-actor LOGIN [--max-issues 3]
                                      # run-once → review-once を、承認済みの Issue が残る限り最大 3 件まで繰り返す（#535）
+just mvi::update-once OWNER/REPO     # base が進んだ runner の PR を、競合が無ければ更新して再テスト・再レビューする
 just mvi::cleanup-once OWNER/REPO    # merge 済みの PR のブランチと作業ディレクトリを消す
 just mvi::test                       # 単体テスト（gh・git・sudo は偽物に差し替える）
 ```
@@ -299,7 +300,7 @@ just mvi::test                       # 単体テスト（gh・git・sudo は偽�
 
 ## timer で動かす（#489、#501）
 
-**標準の方式：対象一覧（#501、ADR-0012 D1・D5）。** 対象リポジトリは、ホストの 1 つのファイル `/etc/kagari-mvi/targets`（1 行に `OWNER/REPO ACTOR [WORKERS]`）に置きます。`install` が作る timer の service は、1 つのコマンドでこの一覧を読み、各行の `WORKERS` 個（省略は 1、1〜8）の `work-once`（`run-once` → `review-once` を、承認済みの Issue が残る限り最大 3 件まで繰り返す）を**すべて並行して**起動し、すべての終了を待ってから、各リポジトリの `cleanup-once` を順に呼びます（#436 3c）。不正な `WORKERS`（0・9 以上・整数でない・項目が多すぎる）の行は、起動前にログ（`invalid WORKERS, row not run`）に出して飛ばし（ほかの行は動かします）、service は失敗として残ります。終了コード 3（利用上限）は成功、それ以外の失敗は、ログ（`work-once failed (exit N): OWNER/REPO`）に出て service の失敗として残り、ほかのワーカーは止まりません。実際に同時に動く agent の数は、スロット（`/etc/kagari-mvi/slots` の N）が絞ります。スロットが取れないワーカーは、「処理できる Issue なし」と同じく終了コード 0 で終わり、残りは次の周期に回ります。同時に動く Issue のファイルが重なるかの検出は、まだありません。重なる Issue を同時に承認しない運用で避けてください。timer の間隔（`OnUnitInactiveSec=10min`）は変えていません。`register OWNER/REPO --allow-actor LOGIN --workers N` が行を書き、`status` が各行のワーカーの数（不正は `invalid`）を表示します。登録済みの行と違う `--workers` での `register` は、`unregister` を先に求めて止まります。既存の 2 項目の行は、そのまま読めます（1 ワーカー）。リポジトリごとの `ExecStart=` を手で書き足す必要はありません。対象リポジトリには何も置きません。
+**標準の方式：対象一覧（#501、ADR-0012 D1・D5）。** 対象リポジトリは、ホストの 1 つのファイル `/etc/kagari-mvi/targets`（1 行に `OWNER/REPO ACTOR [WORKERS]`）に置きます。`install` が作る timer の service は、1 つのコマンドでこの一覧を読み、各行の `WORKERS` 個（省略は 1、1〜8）の `work-once`（`run-once` → `review-once` を、承認済みの Issue が残る限り最大 3 件まで繰り返す）を**すべて並行して**起動し、すべての終了を待ってから、各リポジトリの `update-once`、続けて `cleanup-once` を順に呼びます（#436 3c、#604）。不正な `WORKERS`（0・9 以上・整数でない・項目が多すぎる）の行は、起動前にログ（`invalid WORKERS, row not run`）に出して飛ばし（ほかの行は動かします）、service は失敗として残ります。終了コード 3（利用上限）は成功、それ以外の失敗は、ログ（`work-once failed (exit N): OWNER/REPO`）に出て service の失敗として残り、ほかのワーカーは止まりません。実際に同時に動く agent の数は、スロット（`/etc/kagari-mvi/slots` の N）が絞ります。スロットが取れないワーカーは、「処理できる Issue なし」と同じく終了コード 0 で終わり、残りは次の周期に回ります。同時に動く Issue のファイルが重なるかの検出は、まだありません。重なる Issue を同時に承認しない運用で避けてください。timer の間隔（`OnUnitInactiveSec=10min`）は変えていません。`register OWNER/REPO --allow-actor LOGIN --workers N` が行を書き、`status` が各行のワーカーの数（不正は `invalid`）を表示します。登録済みの行と違う `--workers` での `register` は、`unregister` を先に求めて止まります。既存の 2 項目の行は、そのまま読めます（1 ワーカー）。リポジトリごとの `ExecStart=` を手で書き足す必要はありません。対象リポジトリには何も置きません。
 
 ```sh
 sudo python3 kagari_mvi.py register OWNER/REPO [--allow-actor LOGIN]   # 一覧へ追記し、kagari:* ラベルを作る
@@ -316,7 +317,7 @@ sudo python3 kagari_mvi.py status                                      # 一覧�
 
 以降は、一覧を使わず `just` で `ExecStart=` を手で並べる、#489 の方式です（`install` を使わない場合の参考。標準ではありません）。
 
-1 つの timer から、`run-once` → `review-once` → `cleanup-once` を順に呼びます。3 つを同時に動かさないためです（「1 つのホストに 1 つの KAGARI」）。次の例は、`systemd-analyze verify` で構文を確かめました（2026-11-19）。verify は、`User=` のユーザーと `WorkingDirectory=` のディレクトリが存在すること、`just` が見つかることを確かめません。ホストに設定して動かすことは、まだ確かめていません。timer の初回の発火の時刻（`OnBootSec`・`OnUnitInactiveSec`）と、実行中の service に timer の時刻が重なったときの動きも、**未確認**です。`OWNER/REPO` と `PATH` は、環境に合わせて書き換えてください。
+1 つの timer から、`run-once` → `review-once` → `cleanup-once` を順に呼びます（base が進んだ PR の更新が要るなら、`review-once` の後、`cleanup-once` の前に `just mvi::update-once OWNER/REPO` の `ExecStart=` を足します。標準の方式の service は、`update-once` を自動で呼びます）。3 つを同時に動かさないためです（「1 つのホストに 1 つの KAGARI」）。次の例は、`systemd-analyze verify` で構文を確かめました（2026-11-19）。verify は、`User=` のユーザーと `WorkingDirectory=` のディレクトリが存在すること、`just` が見つかることを確かめません。ホストに設定して動かすことは、まだ確かめていません。timer の初回の発火の時刻（`OnBootSec`・`OnUnitInactiveSec`）と、実行中の service に timer の時刻が重なったときの動きも、**未確認**です。`OWNER/REPO` と `PATH` は、環境に合わせて書き換えてください。
 
 `/etc/systemd/system/kagari-mvi.service`：
 
@@ -469,6 +470,22 @@ WantedBy=timers.target
 すべての変更に独立レビューを行うのが既定のルールです（ADR-0010 D3）。`review-once` を飛ばして人間が直接 Ready にする運用はしません。
 
 途中で失敗した場合や、認証エラーの場合は、`run-once` と同じく `blocked` にします。利用上限に当たった場合は、`blocked` にも `reviewed` にもせず、`run-once` と同じく Issue を元に戻して終了コード 3 で終わります（#481。`--reviewer tsumgi` は Claude を使わないので、この動きの対象ではありません）。レビュアーが終了コード 0 で終わったのに、結果がエラーだった場合や、結果が無かった場合は、`blocked` にはしません。コメントに「reviewer session: ended with an error」と記録し、判定が無い受入条件を UNKNOWN にしたうえで、`reviewed` を付けます。
+
+## `update-once` の動作（#604）
+
+先に別の PR が merge されて base が進んだ、runner の open の PR を、**git が競合なく統合できるときだけ**、自動で更新して、テストと独立レビューをやり直します。`work-once` の後、`cleanup-once` の前に呼びます（生成する service は、この順に呼びます）。競合の解消を agent にさせることはありません。
+
+1. **対象**：open で、ブランチが `kagari/issue-<番号>` の PR のうち、Issue に `kagari:implemented` または `kagari:reviewed` が付き、`kagari:running`・`kagari:blocked` が付いていないもの。Issue のロックとスロットが取れないものは、飛ばします（agent は起動しません）。
+2. **判定**：`GET pulls/N` の `mergeable_state` を読みます。`unknown`（GitHub が計算中）なら、`UNKNOWN_WAIT`（2 秒）おきに最大 `UNKNOWN_RETRIES`（3）回読み直し、それでも `unknown` なら、その周期は飛ばします（ログに理由）。`behind` は手順 3、`dirty` は手順 4、それ以外（`clean` など）は何もしません。
+3. **`behind`（競合なし）**：ブランチに、base からの commit で、作者が runner（`kagari-mvi`）でないものが 1 つでもあれば、更新せず飛ばします（ログに理由。人間の作業を壊さないため）。無ければ、PR のブランチを worktree に取り、最新の base を `git merge --no-ff` で取り込みます（identity は `kagari-mvi`。rebase も強制 push も使いません）。そのあと、Issue 本文の `### テストコマンド` を、`run-once` と同じ方法（`run_test`）で、merge した commit に対して実行します。
+   - **通れば**：push のロックを取って `push_branch`（#596 の確認つき再試行）で push し、runner のテスト結果のコメント（実装時の「テストの目的」の申告を引き継ぐ）を書き、`review-once` と同じ独立レビューをやり直して、通れば承認依頼を新しい head で作ります（古い依頼は「古い依頼」に書き換えます）。
+   - **失敗すれば**：push せず（PR のブランチは変えません）、`blocked [TECHNICAL]`（テストの出力の末尾つき）にします。
+   - **merge が競合した**（判定の直後に base がさらに進んだ場合など）：merge を取り消し、push せず、手順 4 と同じ扱いにします。
+4. **`dirty`（競合あり）**：`blocked [HUMAN_DECISION]` にし、コメントに、競合したファイル（`git merge-tree --write-tree --name-only` の出力。読み取りだけ。求められなければ、そう書く）と、`Next:`（競合を解消するか、PR を閉じてブランチを消し、Issue を作り直す）を書きます。`blocked` になった Issue は次の周期から対象外なので、同じコメントを繰り返しません。
+5. **Ready の PR**：更新後の head がレビューを通れば、Ready のままです。通らなくても Draft には戻さず、レビューのコメントで知らせます（そのコメントの「stays Draft」は、`review-once` と同じ文面で、Ready の PR では「Ready にする操作をしなかった」の意味です）。すでに Ready の PR には、Ready にする操作をしません。レビューが通らなかったとき、古い承認依頼は書き換えません（承認依頼は、Ready にできた head にだけ作るため）。
+6. **冪等**：更新した head は base を含み、`clean` になるので、次の周期では何もしません。テストの失敗・競合は `blocked` で止まり、周期ごとに繰り返しません。base がすでに含まれていた（merge が何も変えなかった）ときは、何もせず終わります。
+
+`update-once` は、`review-once` の中では動かしません（レビューの失敗と更新の失敗が、互いに影響しないように、独立した入口にしています）。ロックの順は、Issue のロック → スロット → clone のロック（fetch・worktree の準備の間だけ）→ push のロック（push の間だけ）です。
 
 ## `cleanup-once` の動作（#432）
 

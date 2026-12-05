@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple
 
 from kagari_mvi_exec import Blocked
+from kagari_mvi_update_pr import CONFLICT, TEST_FAILS
 
 HUMAN_DECISION, OPERATIONAL, TECHNICAL, UNKNOWN = "HUMAN_DECISION", "OPERATIONAL", "TECHNICAL", "UNKNOWN"
 
@@ -21,6 +22,10 @@ STEPS = {
     "decide": "Decide what the agent asked (see the reason), then remove kagari:blocked.",
     "push": ("The remote branch differs from the local one. Compare them, delete or fix the remote branch "
              "by hand (the worker never force-pushes), then remove kagari:blocked."),
+    "conflict": ("競合を解消するか、PR を閉じてブランチを消し、Issue を作り直す"
+                 "（`kagari:blocked` を外して承認し直す）。"),
+    "merged-test": ("The PR branch was not changed. Update the branch by hand and fix the failure, or close the PR "
+                    "and delete the branch, then remove kagari:blocked."),
     "env": "Fix the environment, credentials or external service the agent named, then remove kagari:blocked.",
 }
 # Blocked messages of the push stage (kagari_mvi_push.py builds them from these).
@@ -47,6 +52,10 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
             return OPERATIONAL, STEPS["env"]
         if message.startswith("Timed out after") and ("clone lock" in message or "push lock" in message):
             return OPERATIONAL, STEPS["temp"]
+        if message.startswith(CONFLICT):
+            return HUMAN_DECISION, STEPS["conflict"]
+        if message.startswith(TEST_FAILS):
+            return TECHNICAL, STEPS["merged-test"]
         if message.startswith(PUSH_DIFFERS):
             return HUMAN_DECISION, STEPS["push"]
         if message.startswith(PUSH_OPERATIONAL):

@@ -34,9 +34,9 @@ KEPT_KINDS = ("group", "user", "dir")  # kept by default (ADR-0012 D4)
 
 def unit_texts(slots: int = 1) -> Dict[str, str]:
     cmd = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % CHECKOUT
-    loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then cleanup-once in order (#436 3c)
+    loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then update-once and cleanup-once in order (#436 3c, #604)
     return {
-        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then cleanup-once in order\n"
+        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then update-once and cleanup-once in order\n"
                   "ConditionPathExists=%s\n\n[Service]\nType=oneshot\nUser=%s\nTimeoutStartSec=3h\n"
                   "ExecStart=/bin/sh -c '%s'\n" % (TARGETS, RUNNER, loop)),
         TIMER: ("[Unit]\nDescription=KAGARI MVI timer\n\n[Timer]\nOnBootSec=5min\n"

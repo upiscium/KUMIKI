@@ -60,27 +60,29 @@ class ServiceRunTest(unittest.TestCase):
     def test_all_workers_run_at_once_and_cleanup_follows_all_of_them(self):
         code, calls, _ = self.run_service("a/x alice\nb/y bob 2\n", expect_overlap=3)
         self.assertEqual(code, 0)
-        self.assertEqual([c.split()[0] for c in calls], ["start"] * 3 + ["end"] * 3 + ["cleanup-once"] * 2)
+        self.assertEqual([c.split()[0] for c in calls], ["start"] * 3 + ["end"] * 3 + ["update-once"] * 2 + ["cleanup-once"] * 2)
         self.assertEqual(sum(c.startswith("start work-once --repo b/y") for c in calls), 2)
-        self.assertEqual([c.split()[2] for c in calls[6:]], ["a/x", "b/y"])
+        self.assertEqual([c.split()[2] for c in calls[6:]], ["a/x", "b/y"] * 2)  # update-once, then cleanup-once
 
     def test_one_failing_worker_does_not_stop_the_others_and_fails_the_service(self):
         code, calls, err = self.run_service("a/x alice\nb/y bob 2\n", {"work-once a/x": 1})
         self.assertEqual(code, 1)
         self.assertEqual(sum(c.startswith("end ") for c in calls), 3)
         self.assertEqual(sum(c.startswith("cleanup-once") for c in calls), 2)
+        self.assertEqual(sum(c.startswith("update-once") for c in calls), 2)
         self.assertIn("work-once failed (exit 1): a/x", err)
 
     def test_usage_limit_exit_3_is_a_success(self):
         code, calls, _ = self.run_service("a/x alice\nb/y bob 2\n", {"work-once b/y": consts.USAGE_LIMIT_EXIT, "cleanup-once a/x": consts.USAGE_LIMIT_EXIT})
-        self.assertEqual((code, len(calls)), (0, 8))
+        self.assertEqual((code, len(calls)), (0, 10))
 
     def test_an_invalid_row_is_logged_not_run_and_the_others_run(self):
         code, calls, err = self.run_service("a/x alice %d\nb/y bob\nc/z c 2 extra\n" % (consts.MAX_WORKERS + 1))
         self.assertIn("invalid WORKERS, row not run: a/x alice %d" % (consts.MAX_WORKERS + 1), err)
         self.assertIn("row not run: c/z c 2 extra", err)
         self.assertEqual([c.split()[:3] for c in calls if not c.startswith("end")],
-                         [["start", "work-once", "--repo"], ["cleanup-once", "--repo", "b/y"]])
+                         [["start", "work-once", "--repo"], ["update-once", "--repo", "b/y"],
+                          ["cleanup-once", "--repo", "b/y"]])
         self.assertEqual(code, 1)
 
     def test_an_empty_or_missing_list_calls_nothing(self):
