@@ -476,8 +476,8 @@ WantedBy=timers.target
 先に別の PR が merge されて base が進んだ、runner の open の PR を、**git が競合なく統合できるときだけ**、自動で更新して、テストと独立レビューをやり直します。`work-once` の後、`cleanup-once` の前に呼びます（生成する service は、この順に呼びます）。競合の解消を agent にさせることはありません。
 
 1. **対象**：open で、ブランチが `kagari/issue-<番号>` の PR のうち、Issue に `kagari:implemented` または `kagari:reviewed` が付き、`kagari:running`・`kagari:blocked` が付いていないもの。Issue のロックとスロットが取れないものは、飛ばします（agent は起動しません）。
-2. **判定**：`GET pulls/N` の `mergeable_state` を読みます。`unknown`（GitHub が計算中）なら、`UNKNOWN_WAIT`（2 秒）おきに最大 `UNKNOWN_RETRIES`（3）回読み直し、それでも `unknown` なら、その周期は飛ばします（ログに理由）。`behind` は手順 3、`dirty` は手順 4、それ以外（`clean` など）は何もしません。
-3. **`behind`（競合なし）**：ブランチに、base からの commit で、作者が runner（`kagari-mvi`）でないものが 1 つでもあれば、更新せず飛ばします（ログに理由。人間の作業を壊さないため）。無ければ、PR のブランチを worktree に取り、最新の base を `git merge --no-ff` で取り込みます（identity は `kagari-mvi`。rebase も強制 push も使いません）。そのあと、Issue 本文の `### テストコマンド` を、`run-once` と同じ方法（`run_test`）で、merge した commit に対して実行します。
+2. **判定**：`GET pulls/N` の `mergeable_state` を読みます。`unknown`（GitHub が計算中）なら、`UNKNOWN_WAIT`（2 秒）おきに最大 `UNKNOWN_RETRIES`（3）回読み直し、それでも `unknown` なら、その周期は飛ばします（ログに理由）。`dirty` は手順 4（競合）です。それ以外（`behind`・`clean`・`blocked`・`unstable` など）は、`GET compare/<base>...<PR の head の sha>` の `behind_by` で判定します：1 以上なら手順 3（`blocked` でも妨げません）、0 なら何もしません。`mergeable_state` が `behind` になるのは、ブランチ保護の「merge の前に、ブランチを最新にする」が有効なときだけなので、`behind` では判定しません（#608）。compare の読み取りが失敗したとき（API の失敗・不正な応答）は、何も変えず、ログに理由を出して、その周期は飛ばします（Issue は `blocked` にしません）。
+3. **base が進んでいる（`behind_by` が 1 以上。競合なし）**：ブランチに、base からの commit で、作者が runner（`kagari-mvi`）でないものが 1 つでもあれば、更新せず飛ばします（ログに理由。人間の作業を壊さないため）。無ければ、PR のブランチを worktree に取り、最新の base を `git merge --no-ff` で取り込みます（identity は `kagari-mvi`。rebase も強制 push も使いません）。そのあと、Issue 本文の `### テストコマンド` を、`run-once` と同じ方法（`run_test`）で、merge した commit に対して実行します。
    - **通れば**：push のロックを取って `push_branch`（#596 の確認つき再試行）で push し、runner のテスト結果のコメント（実装時の「テストの目的」の申告を引き継ぐ）を書き、`review-once` と同じ独立レビューをやり直して、通れば承認依頼を新しい head で作ります（古い依頼は「古い依頼」に書き換えます）。
    - **失敗すれば**：push せず（PR のブランチは変えません）、`blocked [TECHNICAL]`（テストの出力の末尾つき）にします。
    - **merge が競合した**（判定の直後に base がさらに進んだ場合など）：merge を取り消し、push せず、手順 4 と同じ扱いにします。

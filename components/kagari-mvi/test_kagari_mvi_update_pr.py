@@ -31,7 +31,10 @@ RUNNER = "kagari-mvi\tkagari-mvi@localhost"
 class UpdateRunner(FakeRunner):
     """PR #70 of Issue 7. A push moves the head to 0c2d22 and makes the PR `clean`; labels and comments stick."""
 
-    def __init__(self, states=("behind",), labels=(mvi.APPROVED, mvi.IMPLEMENTED), fail=None, text=PASSING, draft=True):
+    def __init__(self, states=("clean",), labels=(mvi.APPROVED, mvi.IMPLEMENTED), fail=None, text=PASSING, draft=True,
+                 behind_by=2, compare=None):
+        # Like an unprotected repository: `mergeable_state` stays `clean` although the base is ahead (#608).
+        self.compare = compare if compare is not None else {"status": "diverged", "ahead_by": 1, "behind_by": behind_by}
         self.issue = issue(7, list(labels))
         self.issue["body"] = BODY
         self.states = list(states)
@@ -43,7 +46,7 @@ class UpdateRunner(FakeRunner):
         super().__init__({
             ("GET", "repos/o/r/issues?"): [self.issue], ("GET", "repos/o/r/pulls?"): [{"number": 70}],
             ("DIFF", "repos/o/r/pulls/70"): "+def greet(): ...\n", ("GET", "repos/o/r/pulls/70"): self.pr,
-            ("GET", "user"): {"login": "runner"}, ("POST", "graphql"): READY,
+            ("GET", "user"): {"login": "runner"}, ("GET", "repos/o/r/compare/"): self.compare, ("POST", "graphql"): READY,
             ("GET", "repos/o/r/issues/70/comments"): self.comments}, fail=fail,
             outputs={"stream-json": stream(text), "rev-parse origin/kagari/issue-7": "0a1b11\n",
                      "rev-parse HEAD": "0c2d22\n", "log --format": ""})
@@ -56,6 +59,8 @@ class UpdateRunner(FakeRunner):
         joined = " ".join(args)
         if "push origin" in joined:
             self.pr["head"]["sha"], self.states[:] = "0c2d22", ["clean"]
+            if isinstance(self.compare, dict):
+                self.compare.update(status="ahead", behind_by=0)
         if list(args[:2]) == ["gh", "api"] and input:
             body, path = json.loads(input), args[6]
             if path == "repos/o/r/issues/7/labels":
@@ -84,7 +89,8 @@ class UpdateCase(unittest.TestCase):
 
     def update(self, runner=None, times=1, **kwargs):
         runner = runner or UpdateRunner(**kwargs)
-        worker = mvi.Worker("o/r", run=runner, log=lambda _: None)
+        self.logs = []
+        worker = mvi.Worker("o/r", run=runner, log=self.logs.append)
         worker.slots_path = os.path.join(self.workdir, "no-slots")  # missing file: one slot
         with mock.patch.object(up.time, "sleep") as sleep:
             codes = [worker.update_once(self.workdir) for _ in range(times)]
@@ -159,10 +165,10 @@ class BehindTest(UpdateCase):
         self.assertIn("- `a.py`", runner.issue_comments()[0])
 
     def test_a_clean_pr_is_left_alone_and_an_updated_one_is_left_alone_next_cycle(self):  # AC9
-        code, runner = self.update(states=("clean",))
+        code, runner = self.update(behind_by=0)
         self.assertEqual(code, 0)
         self.assertEqual((runner.commands("merge"), runner.added_labels(), runner.pr_comments()), ([], [], []))
-        code, runner = self.update(times=3)  # behind once, then the push made it clean
+        code, runner = self.update(times=3)  # behind_by 2 once, then the push made it 0
         self.assertEqual(code, 0)
         self.assertEqual(len(runner.commands("merge")), 1)
         self.assertEqual(len(runner.commands("push")), 1)
@@ -234,7 +240,7 @@ class SkipTest(UpdateCase):
         self.assertEqual((runner.commands("merge"), runner.added_labels(), runner.issue_comments()), ([], [], []))
 
     def test_unknown_that_settles_is_used(self):  # AC7
-        code, runner = self.update(states=("unknown", "unknown", "behind"))
+        code, runner = self.update(states=("unknown", "unknown", "clean"))
         self.assertEqual((code, runner.pr_reads, len(runner.commands("merge"))), (0, 5, 1))  # 3 reads, then the review's 2
         self.assertEqual(runner.sleep.call_count, 2)
 
@@ -286,3 +292,45 @@ class EntryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompareTest(UpdateCase):
+    def test_clean_with_behind_by_updates_through_to_the_review(self):  # AC1
+        code, runner = self.update(states=("clean",), behind_by=1)
+        self.assertEqual(code, 0)
+        self.assertEqual((len(runner.commands("merge")), len(runner.commands("push"))), (1, 1))
+        self.assertIn("reviewed head: `0c2d22`", " ".join(runner.pr_comments()))
+        self.assertEqual(runner.added_labels(), [mvi.RUNNING, mvi.RUNNING, mvi.REVIEWED])
+        compare = [a[6] for a, _, _ in runner.calls if a[:2] == ["gh", "api"] and "/compare/" in a[6]]
+        self.assertEqual(compare[0], "repos/o/r/compare/main...0a1b11")  # base...the PR head sha
+
+    def test_blocked_with_behind_by_still_updates(self):  # AC2
+        for state in ("blocked", "unstable", "behind"):
+            code, runner = self.update(states=(state,), behind_by=3)
+            self.assertEqual((code, len(runner.commands("merge")), len(runner.commands("push"))), (0, 1, 1), state)
+
+    def test_behind_by_zero_does_nothing_whatever_the_state_says(self):  # AC3
+        for state in ("clean", "behind", "blocked"):
+            code, runner = self.update(states=(state,), behind_by=0)
+            self.assertEqual(code, 0, state)
+            self.assertEqual((runner.commands("merge"), runner.commands("worktree"), runner.added_labels(),
+                              runner.pr_comments(), runner.issue_comments()), ([], [], [], [], []), state)
+
+    def test_dirty_is_a_conflict_whatever_behind_by_is(self):  # AC4
+        for behind_by in (0, 2):
+            code, runner = self.update(states=("dirty",), behind_by=behind_by, fail={"merge-tree": "T\na.py\n"})
+            self.assertEqual(code, 1, behind_by)
+            self.assertIn("blocked [HUMAN_DECISION]", runner.issue_comments()[0])
+            self.assertIn(mvi.BLOCKED, runner.added_labels())
+            self.assertEqual(runner.commands("merge"), [])
+
+    def test_a_failed_or_malformed_compare_skips_the_cycle_without_blocking(self):  # AC5
+        cases = [{"fail": {"/compare/": "HTTP 500"}}, {"compare": "not json"}, {"compare": {"status": "diverged"}},
+                 {"compare": {"behind_by": "2"}}, {"compare": {"behind_by": -1}}, {"compare": ["x"]}]
+        for kwargs in cases:
+            code, runner = self.update(**kwargs)
+            self.assertEqual((runner.commands("merge"), runner.commands("push"), runner.commands("worktree")),
+                             ([], [], []), kwargs)
+            self.assertEqual((runner.added_labels(), runner.pr_comments(), runner.issue_comments()), ([], [], []), kwargs)
+            self.assertNotIn(mvi.BLOCKED, [l["name"] for l in runner.issue["labels"]])
+            self.assertTrue([m for m in self.logs if "update check failed" in m], kwargs)  # the reason is logged

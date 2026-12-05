@@ -1,7 +1,8 @@
 """`update-once` (#604): bring a runner PR up to date with its base, when git can merge it by itself.
 
 For an open PR of `kagari/issue-<N>` whose Issue is `implemented` or `reviewed` (not running, not blocked):
-`mergeable_state` `behind` -> merge the latest base (`--no-ff`, no rebase, no force push), run the Issue's
+behind the base (compare API `behind_by` > 0, whatever `mergeable_state` says: GitHub reports `behind`
+only under branch protection) -> merge the latest base (`--no-ff`, no rebase, no force push), run the Issue's
 test on the merge commit, push only if it passes, then review the new head like `review-once` does.
 `dirty` -> `blocked [HUMAN_DECISION]` with the conflicting files; the agent never resolves a conflict.
 Commits by anyone but the runner on the branch: the branch is left alone. Kept apart from
@@ -71,11 +72,13 @@ class UpdateSteps:
             if state == "unknown":
                 self.log("#%d PR #%d: mergeable_state is still unknown; skipped this cycle" % (number, pr["number"]))
                 return 0
-            if state not in ("behind", "dirty"):
-                return 0  # clean and the rest: nothing to do
-            stage = "conflict" if state == "dirty" else "update"
             if state == "dirty":
+                stage = "conflict"
                 raise Blocked(self.conflict_text(workdir, pr))
+            behind_by = self.behind_by(pr)  # clean, behind, blocked, unstable...: the commit difference decides
+            if behind_by == 0:
+                return 0
+            stage = "update"
             return self.merge_base(workdir, fresh, pr)
         except Exception as error:  # noqa: BLE001 - after a change, every failure must end as blocked
             if stage in READ_ONLY_STAGES:
@@ -83,6 +86,14 @@ class UpdateSteps:
                 return 1
             self.block_after_failure(number, stage, error)
             return 1
+
+    def behind_by(self, pr: Dict[str, Any]) -> int:
+        """Commits of the base that the PR head lacks: `GET compare/<base>...<head sha>`. Raises on a bad answer."""
+        compare = self.api("GET", self.repo_path("/compare/%s...%s" % (pr["base"]["ref"], pr["head"]["sha"])))
+        count = compare.get("behind_by") if isinstance(compare, dict) else None
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise ValueError("compare returned no usable behind_by: %r" % (compare,))
+        return count
 
     def mergeable_state(self, pr_number: int) -> Tuple[Dict[str, Any], str]:
         for attempt in range(UNKNOWN_RETRIES + 1):
