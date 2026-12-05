@@ -115,7 +115,7 @@ class RunOnceTest(unittest.TestCase):
         self.assertIsNone(ex.test_purposes("tests:\n\nstatus: COMPLETED"))
         huge = ex.test_purposes("tests:\n" + "- t: %s\n" % ("x" * 200) * 400 + "untested: none")
         self.assertLess(len(huge.encode()), ex.PURPOSE_BYTES + 50)
-        self.assertTrue(huge.endswith("(truncated by the runner)"))
+        self.assertTrue(huge.endswith("(%d tests items omitted by the runner)\nuntested: none" % (400 - huge.count("\n- t:"))))
         wide = ex.test_purposes("tests:\n- t: " + "長" * 5000 + "\nuntested: none")  # one line, 15 KB
         self.assertLess(len(wide.encode()), ex.PURPOSE_BYTES + 50)
         fenced = "```\ntests:\n- t: a (AC1)\nuntested: none\n- not part of it\n```\nThanks, done.\nstatus: COMPLETED"
@@ -141,10 +141,11 @@ class RunOnceTest(unittest.TestCase):
         self.assertEqual(three, "tests:\n- t: a\n99. t99\nuntested: none")  # 100. and 2026. are dropped
         for count, cut in ((38, False), (39, True)):  # + `tests:` and `untested:` = 40 / 41 lines
             declared_lines = ex.test_purposes("tests:\n" + "- t\n" * count + "untested: none").splitlines()
-            self.assertEqual((len(declared_lines), declared_lines[-1] == "(truncated by the runner)"),
-                             (ex.PURPOSE_LINES + 1, True) if cut else (ex.PURPOSE_LINES, False))
+            self.assertEqual(declared_lines[-1], "untested: none")
+            self.assertEqual(len(declared_lines) <= ex.PURPOSE_LINES, True)
+            self.assertEqual(any("omitted by the runner" in l for l in declared_lines), cut)
         odd = ex.test_purposes("tests:\n- t: x" + "長" * 2000 + "\nuntested: none")  # cut inside a 3-byte char
-        self.assertTrue(odd.endswith("(truncated by the runner)"))
+        self.assertEqual(odd, "tests:\n(1 tests items omitted by the runner)\nuntested: none")
         for text, shown in ((declared, "- test_greet: returns Hello (AC1)"), ("done\nstatus: COMPLETED", "申告なし")):
             runner = FakeRunner(self.routes())
             runner.outputs["stream-json"] = stream(text)

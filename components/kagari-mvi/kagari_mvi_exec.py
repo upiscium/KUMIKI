@@ -24,8 +24,8 @@ from kagari_mvi_issue import (ALLOWED_HEADING, CRITERIA_HEADING, PLACEMENT_HEADI
                               TEST_HEADING, acceptance_criteria, allowed_protected,
                               delegation, missing_placement, section_items, section_text,
                               test_command)
-from kagari_mvi_parse import (AUTH_PATTERN, PURPOSE_BYTES, PURPOSE_LINES, SENTENCE_END,  # noqa: F401
-                              TAIL_CHARS, TAIL_LINES, TESTS_LINE, VERDICT_LINE, agent_outcome,
+from kagari_mvi_parse import (AUTH_PATTERN, CLAUDE_PURPOSE_BYTES, CLAUDE_PURPOSE_LINES, PURPOSE_BYTES, PURPOSE_LINES, SENTENCE_END,  # noqa: F401
+                              TAIL_CHARS, TAIL_LINES, TRUNCATED, TESTS_LINE, VERDICT_LINE, agent_outcome,
                               delegation_verdict, review_verdicts, tail, test_purposes, tests_verdict)
 from kagari_mvi_report import report, review_report  # noqa: F401
 
@@ -69,6 +69,9 @@ AGENT_RULES = """You implement exactly one GitHub Issue for the KAGARI MVI worke
   it does not decide the result):
   tests:
   - <test name>: <what it is meant to guarantee> (AC<n>)
+  Each item is one line of at most 200 characters. With many tests, group them per
+  acceptance criterion (one item per criterion) so the declaration stays short: the runner
+  cuts a long one from the end of `tests:` (it keeps `untested:`, cut to 1000 bytes).
   untested: <what the tests do not check, or none>
   A criterion no test can check (e.g. which files changed) goes under untested as
   `AC<n>: <why no test can check it>` (one per line as a list if several); the reviewer
@@ -276,6 +279,10 @@ class AgentSteps:
         prompt = ("Acceptance criteria:\n%s\n\nRunner test result:\n%s\n\nPR diff:\n%s\n" % (
             "\n".join("AC%d: %s" % (i, c) for i, c in enumerate(criteria, start=1)),
             test_report, diff))
+        if "omitted by the runner)" in test_report or TRUNCATED in test_report:
+            prompt = ("NOTE: the declared test purposes below were cut by the runner (see the "
+                      "'omitted by the runner' or 'truncated by the runner' line). Some tests or "
+                      "untested notes are not shown: do not answer TESTS: PASS.\n\n") + prompt
         if declared is not None:
             prompt = ("Decided (fixed by the human; the PR must not change them):\n%s\n\nDelegated "
                       "decisions (the only kinds the agent may decide):\n%s\n\n" % (
@@ -333,7 +340,9 @@ class AgentSteps:
         os.makedirs(logs, mode=0o700, exist_ok=True)
         with open(os.path.join(logs, log_name + ".jsonl"), "w", encoding="utf-8") as handle:
             handle.write(output)
-        outcome = agent_outcome(output, failed)
+        limits = ((CLAUDE_PURPOSE_BYTES, CLAUDE_PURPOSE_LINES) if self.reviewer == "claude"
+                  else (PURPOSE_BYTES, PURPOSE_LINES))  # the declaration goes to this reviewer (#606)
+        outcome = agent_outcome(output, failed, limits)
         if audit:
             records = ledger.read_audit(audit)
             self.denied = outcome["denied_ops"] = ledger.denied_operations(records, outcome["denied"])

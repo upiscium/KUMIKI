@@ -12,8 +12,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 TAIL_LINES = 20
 TAIL_CHARS = 2000
-PURPOSE_LINES = 40  # Claude's declared test purposes stay small for comments and TSUMGI
+PURPOSE_LINES = 40  # TSUMGI's input budget (local model): the limit when TSUMGI reviews
 PURPOSE_BYTES = 3000
+CLAUDE_PURPOSE_LINES = 80  # the limit when Claude reviews (#606): its input budget is large
+CLAUDE_PURPOSE_BYTES = 12000
+UNTESTED_BYTES = 1000  # `untested:` is cut on its own and always kept
+TRUNCATED = "(truncated by the runner)"
+OMITTED = "(%d tests items omitted by the runner)"
 AUTH_PATTERN = re.compile(r"login expired|not logged in|invalid api key|authentication_error|"
                           r"oauth token|please run /login|api error:? *401\b|\b401 unauthorized", re.I)
 # [^\w\n] / [ \t]: a verdict never spans lines (an empty evidence must not swallow the next line).
@@ -33,7 +38,7 @@ def tail(text: str) -> str:
     return "\n".join(text.strip().splitlines()[-TAIL_LINES:])[-TAIL_CHARS:]
 
 
-def agent_outcome(output: str, failed: bool) -> Dict[str, Any]:
+def agent_outcome(output: str, failed: bool, limits: Tuple[int, int] = (PURPOSE_BYTES, PURPOSE_LINES)) -> Dict[str, Any]:
     """Summarize Claude's stream-json: auth failure, final status, permission denials."""
     result, plain, reset_at = None, [], None
     for line in output.splitlines():
@@ -53,7 +58,7 @@ def agent_outcome(output: str, failed: bool) -> Dict[str, Any]:
     text = str((result or {}).get("result") or "")
     statuses = re.findall(r"status:\s*(COMPLETED|BLOCKED[^\n]*)", text)
     return {
-        "purposes": test_purposes(text),
+        "purposes": test_purposes(text, *limits),
         # Only the final result and stderr: file contents and ids may contain "401".
         "errored": errored,
         "limited": limited,
@@ -69,7 +74,7 @@ def agent_outcome(output: str, failed: bool) -> Dict[str, Any]:
     }
 
 
-def test_purposes(text: str) -> Optional[str]:
+def test_purposes(text: str, max_bytes: int = PURPOSE_BYTES, max_lines: int = PURPOSE_LINES) -> Optional[str]:
     """Claude's last `tests:` list and `untested:` note (#453), bounded: it is untrusted text."""
     lines = text.replace("\r\n", "\n").splitlines()
     starts = [i for i, line in enumerate(lines) if re.match(r"^\W*tests\W*:\W*$", line, re.I)]
@@ -107,11 +112,16 @@ def test_purposes(text: str) -> Optional[str]:
             continue  # `100. ...` is neither an item nor the continuation of one
         elif line and items:  # a wrapped item
             items[-1] += " " + line
-    declared = "tests:\n%s\nuntested: %s" % ("\n".join(items), "; ".join(untested) if untested
-                                              else "(not declared)" if untested is None else "")
-    if len(declared.encode()) > PURPOSE_BYTES or len(declared.splitlines()) > PURPOSE_LINES:
-        cut = declared.encode()[:PURPOSE_BYTES].decode(errors="ignore")  # bytes: TSUMGI's budget
-        declared = "\n".join(cut.splitlines()[:PURPOSE_LINES]) + "\n(truncated by the runner)"
+    note = "; ".join(untested) if untested else "(not declared)" if untested is None else ""
+    if len(note.encode()) > UNTESTED_BYTES:  # only this field is cut, and it says so
+        note = note.encode()[:UNTESTED_BYTES].decode(errors="ignore") + " " + TRUNCATED
+    kept = len(items)
+    while True:  # drop `tests:` items from the end until it fits; `untested:` stays
+        omitted = [OMITTED % (len(items) - kept)] if kept < len(items) else []
+        declared = "\n".join(["tests:"] + items[:kept] + omitted + ["untested: " + note])
+        if kept == 0 or (len(declared.encode()) <= max_bytes and len(declared.splitlines()) <= max_lines):
+            break
+        kept -= 1
     return declared if items or untested else None
 
 
