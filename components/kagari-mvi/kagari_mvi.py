@@ -34,7 +34,7 @@ from kagari_mvi_update_pr import UpdateSteps
 import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger  # noqa: E401
 import kagari_mvi_consts as consts, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
-import kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
+import kagari_mvi_api as api, kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
 from kagari_mvi_state import (APPROVED, BLOCKED, EXCLUDED, IMPLEMENTED, LABELS, REVIEWED, RUNNING,  # noqa: F401
                               TEST_REPORT_PREFIX, approval_actor, check_actor, check_body_unchanged,
@@ -56,10 +56,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps):
         if repo.count("/") != 1 or not all(repo.split("/")):
             raise ValueError("--repo must be OWNER/REPO: %r" % repo)
         self.repo, self.slug = repo, repo.replace("/", "__")  # paths per repository
-        self.run = run
-        self.log = log
-        self.agent_user = agent_user
-        self.claude = claude
+        self.run, self.log, self.agent_user, self.claude = run, log, agent_user, claude
         self.agent_config_dir, self.reviewer = agent_config_dir, reviewer
         self.ledger_path = ledger_path  # None: kagari-runner's ~/.local/state/kagari-mvi/ledger.json (#430)
         self.denied: List[Dict[str, Any]] = []  # operations this run's agent was refused
@@ -435,6 +432,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     register.add_argument("--workers", type=int, help="work-once processes started at once for it (1..%d, default 1)" % consts.MAX_WORKERS)
     ledger.add_parsers(sub)
     sub.add_parser("unregister", help="remove OWNER/REPO from the target list only").add_argument("target")
+    sub.add_parser("api-serve", help="serve the read-only API (GET and HEAD) on the bind in %s (ADR-0014)" % api.CONFIG)
     host = [sub.add_parser(name, help=text) for name, text in (
         ("install", "create what KAGARI owns on this host (ADR-0012)"),
         ("status", "show owned things, the receipt diff and credential diagnostics"),
@@ -446,6 +444,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     for each in (host[0], host[4]):
         each.add_argument("--kumiki-ref", help="KUMIKI revision to pin (default: the one in the receipt, else main)")
         each.add_argument("--slots", type=int, help="agents allowed at once, 1-%d (default: the receipt's, else 1)" % consts.MAX_SLOTS)
+        each.add_argument("--api-bind", help="HOST:PORT of the read-only API (default: the receipt's, else %s)" % api.DEFAULT_BIND)
     host[2].add_argument("--purge", action="store_true", help="also remove users, group and /srv/kagari")
     return parser.parse_args(argv)
 
@@ -457,7 +456,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(raw)
     try:
         if args.command in ("install", "status", "uninstall", "repair"):
-            host = Host(kumiki_ref=getattr(args, "kumiki_ref", None), slots=getattr(args, "slots", None))
+            host = Host(kumiki_ref=getattr(args, "kumiki_ref", None), slots=getattr(args, "slots", None), api_bind=getattr(args, "api_bind", None))
             return {"install": lambda: host.install(args.dry_run, args.adopt), "status": host.status,
                     "uninstall": lambda: host.uninstall(args.purge), "repair": host.repair}[args.command]()
         if args.command == "register":
@@ -470,6 +469,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                         os.path.abspath(__file__)] + sys.argv[1:])
             ledger.require_runner_user()
             return ledger.cli(args)
+        if args.command == "api-serve": return api.serve()  # noqa: E701 - read-only, writes nothing (#611)
         if args.command == "unregister":
             return targets.unregister(args.target)
         if args.command == "ensure-labels":
