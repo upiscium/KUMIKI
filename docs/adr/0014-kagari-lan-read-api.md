@@ -1,6 +1,6 @@
 # ADR-0014: KAGARI が、別の systemd service として、読み取りの API を LAN に提供する（MUSUBI の直接接続）
 
-- **Status:** Proposed（2026-12-07。PR の merge による User の承認で Accepted にする）
+- **Status:** Accepted（2026-12-07、PR #614 の merge による User の承認）
 - **Human decision:** 2026-12-07 に User が次の方針を決めた：MUSUBI は、GitHub を経由せず、KAGARI の API に LAN で直接つなぐ（#566 の書き直し）。
 - **Issue:** #610（この ADR）
 - **Related:** ADR-0001（人間の判断）、ADR-0006（D4・Follow-up「MUSUBI からの承認」）、ADR-0007（D2）、ADR-0009（D1・D4）、ADR-0010（D2・許可台帳 #430）、ADR-0012（ホスト単位の導入）、#477（要件 7：2026-11-10 の決定）、#566、#565、#584、#292、#339、MUSUBI#69
