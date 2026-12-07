@@ -9,6 +9,7 @@ import kagari_mvi as mvi
 import kagari_mvi_host as host
 import kagari_mvi_targets as targets
 from kagari_mvi_exec import CommandError
+from test_kagari_mvi_service_cycle import fake_gh
 from kagari_mvi_testkit import FakeRunner
 
 
@@ -121,11 +122,13 @@ class TargetsTest(unittest.TestCase):
         body = text.split("ExecStart=/bin/sh -c '", 1)[1].rsplit("'\n", 1)[0].replace("$$", "$")
         body = body.replace("/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % host.CHECKOUT, fake)
         body = body.replace(host.TARGETS, self.listing)
-        self.assertEqual(subprocess.run(["sh", "-c", body]).returncode, 0)
+        env = dict(os.environ, PATH=fake_gh(self.root, "#!/bin/sh\necho 1\n") + os.pathsep + os.environ["PATH"])
+        self.assertEqual(subprocess.run(["sh", "-c", body], env=env, capture_output=True).returncode, 0)
         with open(log) as handle:
             calls = handle.read().splitlines()
         self.assertEqual(sorted(c.split()[0:3] for c in calls[:2]), [["work-once", "--repo", r] for r in ("a/x", "b/y")])
-        self.assertEqual([c.split()[0:3] for c in calls[2:]], [[e, "--repo", r] for e in ("update-once", "cleanup-once") for r in ("a/x", "b/y")])
+        self.assertEqual([c.split()[0:3] for c in calls[2:]], [[e, "--repo", r] for e in (
+            "update-once", "orientation-once", "cleanup-once") for r in ("a/x", "b/y")])
         self.assertIn("work-once --repo a/x --workdir /srv/kagari --allow-actor alice", calls)
         self.assertIn("work-once --repo b/y --workdir /srv/kagari --allow-actor b", calls)
 
