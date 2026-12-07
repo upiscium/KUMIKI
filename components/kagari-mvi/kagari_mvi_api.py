@@ -17,6 +17,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +36,8 @@ STATUS_SCHEMA = "kagari.mvi.status/v1"
 INDEX_SCHEMA = "kagari.mvi.orientation-index/v1"
 MAX_RESPONSE_BYTES = 512 * 1024  # a larger answer is replaced by a 500 `too_large`
 SCAN_TIMEOUT_SECONDS = 20
+STATUS_CACHE_SECONDS = 3  # one observation (scan + systemctl) is shared by every request this long (#618)
+CONNECTION_TIMEOUT_SECONDS = 10  # a connection that sends nothing this long is closed (#618)
 STUCK_AGENT_SECONDS = 20 * 60  # starting points of `suspected_stuck` (#611); never read as "stopped"
 STUCK_TEST_SECONDS = TEST_TIMEOUT
 STUCK_REVIEW_SECONDS = 10 * 60
@@ -160,9 +163,13 @@ class Observer:
     def __init__(self, run: Runner = subprocess_runner, workdir: str = WORKDIR, slots_config: str = slots.CONFIG,
                  targets: str = TARGETS, orientation_dir: str = orientation.DEFAULT_DIR,
                  now: Callable[[], float] = time.time, scan_prefix: Sequence[str] = SCAN_PREFIX,
-                 log: Callable[[str], None] = lambda message: print(message, file=sys.stderr)) -> None:
+                 log: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
+                 clock: Callable[[], float] = time.monotonic, cache_seconds: float = STATUS_CACHE_SECONDS) -> None:
         self.run, self.workdir, self.slots_config, self.targets = run, workdir, slots_config, targets
         self.orientation_dir, self.now, self.scan_prefix, self.log = orientation_dir, now, list(scan_prefix), log
+        self.clock, self.cache_seconds, self.lock = clock, cache_seconds, threading.Lock()
+        self.last: Optional[Dict[str, Any]] = None  # the latest observation, and when (clock) it was made
+        self.last_at, self.generation = 0.0, 0
 
     def unit(self, name: str, prop: str, field: str) -> Dict[str, Any]:
         try:
@@ -231,6 +238,21 @@ class Observer:
         return used
 
     def status(self) -> Dict[str, Any]:
+        """The shared observation (#618): reused for `cache_seconds` when it succeeded; a failure is retried by the
+        next request. A request that arrives while an observation runs waits for it and takes its result (one sudo).
+        `produced_at` is always now."""
+        arrived = self.generation
+        with self.lock:
+            fresh = (self.last is not None and self.last["observation"]["status"] == "ok"
+                     and self.clock() - self.last_at < self.cache_seconds)
+            if self.generation == arrived and not fresh:  # nothing finished since this request came: observe
+                self.last, self.last_at = self.observe(), self.clock()
+                self.generation += 1
+            doc = dict(self.last)
+        doc["produced_at"] = iso(self.now())
+        return doc
+
+    def observe(self) -> Dict[str, Any]:
         count = slots.read_slots(self.slots_config, self.log)
         doc = {"schema": STATUS_SCHEMA, "produced_at": iso(self.now()),
                "service": self.unit(*UNITS["service"]), "timer": self.unit(*UNITS["timer"]),
@@ -296,6 +318,7 @@ def route(observer: Observer, path: str) -> Tuple[int, Dict[str, Any]]:
 
 class Handler(BaseHTTPRequestHandler):
     server_version, sys_version = "kagari-mvi-api", ""
+    timeout = CONNECTION_TIMEOUT_SECONDS  # the socket's read timeout: an idle connection is closed, not kept
 
     def do_GET(self) -> None:  # noqa: N802 - the name the server looks up
         self.answer(*route(self.server.observer, urllib.parse.urlsplit(self.path).path), body=True)

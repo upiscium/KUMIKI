@@ -54,14 +54,17 @@ class ApiBase(unittest.TestCase):
         os.makedirs(self.odir)
         self.write(self.targets, "own-a/repo_611 alice\np/q bob 2\n# x/y\n")
         self.write(self.slots_conf, "2\n")
-        self.logs, self.now = [], time.time()
+        self.logs, self.now, self.mono = [], time.time(), 1000.0
         self.run = FakeRun()
         self.observer = self.make_observer()
 
     def make_observer(self, run=None):
         return api.Observer(run=run or self.run, workdir=self.workdir, slots_config=self.slots_conf,
                             targets=self.targets, orientation_dir=self.odir, now=lambda: self.now,
-                            scan_prefix=[], log=self.logs.append)
+                            scan_prefix=[], log=self.logs.append, clock=lambda: self.mono)
+
+    def expire(self):  # past the shared observation's lifetime (#618)
+        self.mono += api.STATUS_CACHE_SECONDS
 
     def write(self, path, text):
         with open(path, "w", encoding="utf-8") as handle:
@@ -156,6 +159,7 @@ class RunTest(ApiBase):
         self.assertEqual(run["last_activity_at"], api.iso(os.stat(path).st_mtime))
         self.assertTrue(run["suspected_stuck"])
         self.audit(8, api.STUCK_AGENT_SECONDS - 60)  # the hook wrote a minute ago
+        self.expire()
         self.assertFalse(self.mine(self.observer.status())[0]["suspected_stuck"])
 
     def test_no_process_no_run_even_with_an_audit_file(self):  # AC3
@@ -165,6 +169,7 @@ class RunTest(ApiBase):
         self.assertEqual(len(self.mine(self.observer.status())), 1)
         proc.kill()
         proc.wait()
+        self.expire()
         doc = self.observer.status()
         self.assertEqual(doc["observation"]["status"], "ok")
         self.assertEqual(self.mine(doc), [])
@@ -292,6 +297,115 @@ class NoWriteTest(ApiBase):
         self.assertEqual(list(api.SCAN_PREFIX), ["sudo", "-n", "-u", "kagari-agent", "-H", "--"])
 
 
+def scans(run):
+    return [call for call in run.calls if call[0] != "systemctl"]
+
+
+class SlowRun(FakeRun):
+    """The scan blocks until `release` is set, so that requests pile up while it runs."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.started, self.release = threading.Event(), threading.Event()
+
+    def __call__(self, args, cwd=None, input=None, timeout=None):
+        if args[0] != "systemctl":
+            self.started.set()
+            self.release.wait(10)
+        return super().__call__(args, cwd, input, timeout)
+
+
+class CacheTest(ApiBase):  # #618
+    def test_requests_within_the_lifetime_share_one_scan_and_systemctl(self):  # AC1
+        self.assertEqual((api.STATUS_CACHE_SECONDS, api.CONNECTION_TIMEOUT_SECONDS), (3, 10))
+        run = FakeRun(scan="")
+        server = self.serve(self.make_observer(run))
+        first = self.get(server, "/v1/status")[1]
+        for step in range(5):
+            self.mono += (api.STATUS_CACHE_SECONDS - 0.01) / 5
+            self.now += 1
+            status, doc = self.get(server, "/v1/status")
+            self.assertEqual(status, 200)
+            self.assertEqual(doc["produced_at"], api.iso(self.now))  # always the present time
+            self.assertEqual({k: v for k, v in doc.items() if k != "produced_at"},
+                             {k: v for k, v in first.items() if k != "produced_at"})
+        self.assertEqual(len(scans(run)), 1)
+        self.assertEqual(len([c for c in run.calls if c[0] == "systemctl"]), 2)  # service + timer, once
+
+    def test_after_the_lifetime_the_next_call_observes_again(self):  # AC2
+        run = FakeRun(scan="")
+        observer = self.make_observer(run)
+        observer.status()
+        self.mono += api.STATUS_CACHE_SECONDS - 0.01
+        observer.status()
+        self.assertEqual(len(scans(run)), 1)
+        run.scan = "55 own-a__repo_611:3:test:%s %d\n" % (TOKEN, int(self.now) - 30)
+        self.mono += 0.02
+        doc = observer.status()
+        self.assertEqual(len(scans(run)), 2)
+        self.assertEqual([(r["issue"], r["stage"]) for r in doc["runs"]], [(3, "test")])  # the new facts
+
+    def test_a_failure_is_retried_by_the_next_call_and_not_kept(self):  # AC3
+        run = FakeRun(fail=True)
+        observer = self.make_observer(run)
+        self.assertEqual(observer.status()["observation"]["status"], "error")
+        self.assertEqual(observer.status()["observation"]["status"], "error")
+        self.assertEqual(len(scans(run)), 2)  # no time passed, yet tried again
+        run.fail, run.scan = False, ""
+        doc = observer.status()  # still within 3 s of the failure
+        self.assertEqual((doc["observation"]["status"], doc["runs"]), ("ok", []))
+        self.assertEqual(len(scans(run)), 3)
+        observer.status()
+        self.assertEqual(len(scans(run)), 3)  # a success is kept
+
+    def concurrent(self, run, count=5):
+        observer = self.make_observer(run)
+        results, threads = [], [threading.Thread(target=lambda: results.append(observer.status()))
+                                for _ in range(count)]
+        threads[0].start()
+        self.assertTrue(run.started.wait(5))  # the first request's scan is running
+        for thread in threads[1:]:
+            thread.start()
+        time.sleep(0.3)  # the others are waiting for it
+        run.release.set()
+        for thread in threads:
+            thread.join(10)
+        self.assertEqual(len(results), count)
+        return observer, results
+
+    def test_requests_during_an_observation_share_it(self):  # AC4
+        run = SlowRun(scan="")
+        results = self.concurrent(run)[1]
+        self.assertEqual(len(scans(run)), 1)
+        self.assertTrue(all(doc["runs"] == [] and doc["observation"]["status"] == "ok" for doc in results))
+
+    def test_requests_during_a_failing_observation_share_its_failure(self):  # AC3, AC4
+        run = SlowRun(fail=True)
+        observer, results = self.concurrent(run)
+        self.assertEqual(len(scans(run)), 1)  # waiters do not each start a sudo
+        self.assertTrue(all(doc["observation"]["error_code"] == "process_scan_failed" for doc in results))
+        observer.status()  # a later call retries at once
+        self.assertEqual(len(scans(run)), 2)
+
+
+class ConnectionTimeoutTest(ApiBase):  # #618
+    def test_a_silent_connection_is_closed_and_others_are_served(self):  # AC5
+        self.assertEqual(api.Handler.timeout, api.CONNECTION_TIMEOUT_SECONDS)
+        with mock.patch.object(api.Handler, "timeout", 0.5):
+            server = self.serve(self.make_observer(FakeRun(scan="")))
+            idle = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+            half = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+            self.addCleanup(idle.close)
+            self.addCleanup(half.close)
+            half.sendall(b"GET /v1/status HT")  # a request line that never ends
+            began = time.monotonic()
+            self.assertEqual(self.get(server, "/v1/status")[0], 200)  # not held up by the silent ones
+            self.assertEqual(self.get(server, "/healthz"), (200, {"status": "ok"}))
+            self.assertEqual(idle.recv(1024), b"")  # closed by the server
+            self.assertEqual(half.recv(1024), b"")
+            self.assertLess(time.monotonic() - began, 5)
+
+
 class BindTest(unittest.TestCase):
     def test_missing_or_bad_config_binds_the_loopback_and_logs_why(self):  # AC7
         with tempfile.TemporaryDirectory() as tmp:
@@ -410,10 +524,11 @@ class ReadmeTest(unittest.TestCase):
         for word in ("kagari-mvi-api.service", "Type=simple", "User=kagari-runner", "Restart=on-failure", "api-serve",
                      api.CONFIG, api.DEFAULT_BIND, "--api-bind", "405", "/healthz", "/v1/status", "/v1/orientation",
                      api.STATUS_SCHEMA, "MAX_RESPONSE_BYTES", "suspected_stuck", "STUCK_AGENT_SECONDS", "20 分",
-                     "STUCK_REVIEW_SECONDS", "10 分", "TEST_TIMEOUT", ".audit.jsonl", "KAGARI_RUN") + api.ERRORS:
+                     "STUCK_REVIEW_SECONDS", "10 分", "TEST_TIMEOUT", ".audit.jsonl", "KAGARI_RUN",
+                     "STATUS_CACHE_SECONDS", "3 秒", "CONNECTION_TIMEOUT_SECONDS", "10 秒") + api.ERRORS:
             self.assertIn(word, sec)
-        self.assertEqual((api.STUCK_AGENT_SECONDS, api.STUCK_REVIEW_SECONDS, api.MAX_RESPONSE_BYTES),
-                         (20 * 60, 10 * 60, 512 * 1024))
+        self.assertEqual((api.STUCK_AGENT_SECONDS, api.STUCK_REVIEW_SECONDS, api.MAX_RESPONSE_BYTES,
+                          api.STATUS_CACHE_SECONDS, api.CONNECTION_TIMEOUT_SECONDS), (20 * 60, 10 * 60, 512 * 1024, 3, 10))
         self.assertIn("api        bind HOST:PORT (kagari-mvi-api.service", sec)
 
 
