@@ -10,6 +10,7 @@ import unittest
 import kagari_mvi as mvi
 import kagari_mvi_host as host
 from kagari_mvi_exec import CommandError
+from test_kagari_mvi_service_cycle import fake_gh
 
 
 class FakeSystem:
@@ -337,7 +338,9 @@ class HostTest(HostBase):
             handle.write(targets)
         body = body.replace("/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % host.CHECKOUT, fake)
         body = body.replace(host.TARGETS, listing)
-        code = subprocess.run(["sh", "-c", body]).returncode
+        gh = fake_gh(self.root, "#!/bin/sh\necho 1\n")  # never the real gh (#612)
+        env = dict(os.environ, PATH=gh + os.pathsep + os.environ.get("PATH", ""))
+        code = subprocess.run(["sh", "-c", body], env=env, capture_output=True).returncode
         try:
             with open(log) as handle:
                 calls = handle.read().splitlines()
@@ -351,19 +354,21 @@ class HostTest(HostBase):
         self.assertEqual(sorted(c.split()[0] for c in calls[:2]), ["work-once"] * 2)  # all work-once, then cleanup-once
         self.assertEqual(calls[2:], ["update-once --repo a/x --workdir /srv/kagari",
                                      "update-once --repo b/y --workdir /srv/kagari",
+                                     "orientation-once --repo a/x --out-dir /srv/kagari/orientation",
+                                     "orientation-once --repo b/y --out-dir /srv/kagari/orientation",
                                      "cleanup-once --repo a/x --workdir /srv/kagari",
                                      "cleanup-once --repo b/y --workdir /srv/kagari"])
         self.assertIn("work-once --repo a/x --workdir /srv/kagari --allow-actor alice", calls[:2])
         for entry in ("work-once", "update-once", "cleanup-once"):  # usage limit (3): not a failure, nothing skipped
             code, calls = self.run_service("a/x alice\nb/y bob\n", {entry: 3})
-            self.assertEqual((code, len(calls)), (0, 6), entry)
+            self.assertEqual((code, len(calls)), (0, 8), entry)
         for entry in ("work-once", "update-once", "cleanup-once"):  # a failure anywhere fails the service
             code, calls = self.run_service("a/x alice\nb/y bob\n", {entry: 1})
-            self.assertEqual((code, len(calls)), (1, 6), entry)
+            self.assertEqual((code, len(calls)), (1, 8), entry)
 
     def test_the_service_skips_comments_and_blank_lines(self):
         code, calls = self.run_service("# a comment\n\na/x alice\n", {})
-        self.assertEqual((code, len(calls)), (0, 3))
+        self.assertEqual((code, len(calls)), (0, 4))
 
     def test_the_unit_texts_follow_the_readme_example(self):
         texts = host.unit_texts()

@@ -10,6 +10,7 @@ from typing import List
 
 import kagari_mvi_consts as consts
 
+ORIENTATION_DIR = "/srv/kagari/orientation"  # = kagari_mvi_orientation.DEFAULT_DIR (a test keeps them equal)
 MAX_WORKERS = consts.MAX_WORKERS  # a typo guard, not a capacity (kagari_mvi_consts.py)
 if type(MAX_WORKERS) is not int or not 1 <= MAX_WORKERS <= 9:  # #602: [1-N] below is a one-digit character class
     raise ValueError("MAX_WORKERS must be an integer 1..9, got %r: the WORKERS check is a one-digit "
@@ -28,16 +29,28 @@ def workers_of(fields: List[str]) -> int:
     return int(fields[2]) if VALID.fullmatch(fields[2]) else 0
 
 
+# `github core used` of the token before and after the run (#612); GitHub does not count `rate_limit` itself.
+# `used` prints the number, or logs why it cannot and prints nothing; the run goes on either way.
+USED = ('set -f; used() { o=$$(gh api rate_limit --jq .resources.core.used 2>&1); c=$$?; o=$$(echo $$o); '
+        'if [ $$c -ne 0 ]; then echo "kagari-mvi: github core used unreadable (gh exit $$c): $$o" >&2; return; fi; '
+        'case "$$o" in ""|*[!0-9]*) echo "kagari-mvi: github core used unreadable (not a number): $$o" >&2; '
+        'return;; esac; echo $$o; }; u0=$$(used); ')
+MEASURED = ('u1=$$(used); if [ -n "$$u0" ] && [ -n "$$u1" ]; '
+            'then echo "kagari-mvi: github core used: $$u0 -> $$u1 (+$$((u1-u0)))"; '
+            'else echo "kagari-mvi: github core used: not measured (reason above)" >&2; fi; ')
+
+
 def loop(cmd: str, targets: str) -> str:
-    """Start every row's WORKERS work-once at once, wait for all, then update-once, then cleanup-once, each in order.
+    """Start every row's WORKERS work-once at once, wait for all, then update-once, orientation-once, cleanup-once.
 
     Exit USAGE_LIMIT_EXIT, 3 (usage limit, #481) is not a failure; any other non-zero code makes the service fail
-    (and is logged with the repository), without stopping any other row or call.
+    (and is logged with the repository), without stopping any other row or call. orientation-once never fails the
+    service (#612, principle 8): its failure is only logged. The GitHub calls of the run are logged (#612).
     """
     work = ('( %s work-once --repo "$$r" --workdir /srv/kagari --allow-actor "$$a" </dev/null; c=$$?; '
             '[ $$c -eq %s ] && exit 0; [ $$c -eq 0 ] || echo "kagari-mvi: work-once failed (exit $$c): $$r" >&2; '
             'exit $$c ) &' % (cmd, USAGE))
-    return ('rc=0; repos=""; pids=""; set -f; '
+    return (USED + 'rc=0; repos=""; pids=""; set -f; '
             'while read -r r a w x || [ -n "$$r" ]; do case "$$r" in ""|"#"*) continue;; esac; '
             'case "$$w" in "") k=1;; [1-' + str(MAX_WORKERS) + ']) k=$$w;; *) k=0;; esac; '
             'if [ "$$k" = 0 ] || [ -n "$$x" ]; then '
@@ -47,5 +60,8 @@ def loop(cmd: str, targets: str) -> str:
             'for p in $$pids; do wait $$p || rc=1; done; '
             'for r in $$repos; do %s update-once --repo "$$r" --workdir /srv/kagari </dev/null '
             '|| [ $$? -eq %s ] || rc=1; done; '
+            'for r in $$repos; do %s orientation-once --repo "$$r" --out-dir %s </dev/null; c=$$?; '
+            '[ $$c -eq 0 ] || echo "kagari-mvi: orientation-once failed (exit $$c, service not failed): $$r" >&2; done; '
             'for r in $$repos; do %s cleanup-once --repo "$$r" --workdir /srv/kagari </dev/null '
-            '|| [ $$? -eq %s ] || rc=1; done; exit $$rc' % (cmd, USAGE, cmd, USAGE))
+            '|| [ $$? -eq %s ] || rc=1; done; ' + MEASURED + 'exit $$rc'
+            ) % (cmd, USAGE, cmd, ORIENTATION_DIR, cmd, USAGE)
