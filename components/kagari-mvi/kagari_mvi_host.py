@@ -14,10 +14,12 @@ import shutil
 import time
 from typing import Callable, Dict, List, Optional, Sequence
 
+import kagari_mvi_api as api
 import kagari_mvi_consts as consts
 import kagari_mvi_creds as creds
 import kagari_mvi_service as service
 import kagari_mvi_slots as slots_mod
+import kagari_mvi_units as units
 from kagari_mvi_exec import CommandError, Runner, subprocess_runner
 
 GROUP, RUNNER, AGENT = "kagari", "kagari-runner", "kagari-agent"
@@ -25,14 +27,17 @@ SUDOERS = "/etc/sudoers.d/kagari-mvi"
 SERVICE, TIMER = "/etc/systemd/system/kagari-mvi.service", "/etc/systemd/system/kagari-mvi.timer"
 CHECKOUT, TARGETS, RECEIPT = "/opt/kagari/kumiki", "/etc/kagari-mvi/targets", "/var/lib/kagari-mvi/receipt.json"
 SLOTS = "/etc/kagari-mvi/slots"  # N, the agents allowed at once on this host (#436 3a)
+API_SERVICE, API_CONF = units.API_SERVICE, api.CONFIG  # the read-only API (#611)
+UNIT_NAMES = {TIMER: "kagari-mvi.timer", API_SERVICE: "kagari-mvi-api.service"}  # disabled before removal
 KUMIKI_URL = "https://github.com/upiscium/KUMIKI.git"
 DIRS = {"/srv/kagari": 0o750, "/srv/kagari/wt": 0o3770, "/srv/kagari/repos": 0o700, "/srv/kagari/logs": 0o700}
 IDS = (["group:" + GROUP, "user:" + RUNNER, "user:" + AGENT, "sudoers:" + SUDOERS]
-       + ["dir:" + path for path in DIRS] + ["checkout:" + CHECKOUT, "unit:" + SERVICE, "unit:" + TIMER, "conf:" + SLOTS])
+       + ["dir:" + path for path in DIRS] + ["checkout:" + CHECKOUT, "unit:" + SERVICE, "unit:" + TIMER, "conf:" + SLOTS]
+       + ["unit:" + API_SERVICE, "conf:" + API_CONF])
 KEPT_KINDS = ("group", "user", "dir")  # kept by default (ADR-0012 D4)
 
 
-def unit_texts(slots: int = 1) -> Dict[str, str]:
+def unit_texts(slots: int = 1, api_bind: str = api.DEFAULT_BIND) -> Dict[str, str]:
     cmd = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % CHECKOUT
     loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then update-once and cleanup-once in order (#436 3c, #604)
     return {
@@ -42,20 +47,21 @@ def unit_texts(slots: int = 1) -> Dict[str, str]:
         TIMER: ("[Unit]\nDescription=KAGARI MVI timer\n\n[Timer]\nOnBootSec=5min\n"
                 "OnUnitInactiveSec=10min\n\n[Install]\nWantedBy=timers.target\n"),
         SUDOERS: "%s ALL=(%s) NOPASSWD: ALL\n" % (RUNNER, AGENT),
-        SLOTS: "%d\n" % slots,
+        SLOTS: "%d\n" % slots, API_SERVICE: api.unit_text(cmd, RUNNER), API_CONF: api_bind + "\n",
     }
 
 
 class Host:
     def __init__(self, root: str = "/", run: Runner = subprocess_runner, out: Callable[[str], None] = print,
                  kumiki_url: str = KUMIKI_URL, kumiki_ref: Optional[str] = None,
-                 now: Callable[[], float] = time.time, slots: Optional[int] = None) -> None:
+                 now: Callable[[], float] = time.time, slots: Optional[int] = None, api_bind: Optional[str] = None) -> None:
         if kumiki_ref and kumiki_ref.startswith("-"):
             raise ValueError("the KUMIKI revision must not start with `-`: %s" % kumiki_ref)
         if slots is not None and not 1 <= slots <= consts.MAX_SLOTS:
             raise ValueError("--slots must be from 1 to %d: %r" % (consts.MAX_SLOTS, slots))
+        api.check_bind(api_bind)
         self.root, self.run, self.out = root, run, out
-        self.asked_slots = slots  # what the caller gave (reinstall passes it on to the new code)
+        self.asked_slots, self.asked_api = slots, api_bind  # what the caller gave (reinstall passes them on to the new code)
         self.kumiki_url, self.now = kumiki_url, now
         self.recorded_ref = self.load_ref()
         self.kumiki_ref = kumiki_ref or self.recorded_ref or "main"  # repair / reinstall keep the pin unless told
@@ -63,7 +69,9 @@ class Host:
         self.recorded_slots = self.load_slots()
         self.slots = slots or self.recorded_slots or 1  # reinstall keeps the receipt's N unless told
         self.made_slots = False  # the receipt's N changes only when the file is made here
-        self.texts = unit_texts(self.slots)
+        self.recorded_api = api.valid_bind(self.receipt_value("api_bind"))
+        self.api_bind, self.made_api = api_bind or self.recorded_api or api.DEFAULT_BIND, False  # as for N (#611)
+        self.texts = unit_texts(self.slots, self.api_bind)
 
     def p(self, path: str) -> str:
         return os.path.join(self.root, path.lstrip("/"))
@@ -179,7 +187,8 @@ class Host:
                         self.out("diagnostic: could not remove the half-made checkout %s: %s" % (path, error))
         else:
             self.write_file(target, 0o440 if kind == "sudoers" else 0o644)
-            self.made_slots = self.made_slots or kind == "conf"
+            self.made_slots = self.made_slots or target == SLOTS
+            self.made_api = self.made_api or target == API_CONF
 
     def conflict(self, target: str) -> bool:
         """True when something that is not an empty directory is where the checkout goes."""
@@ -210,27 +219,26 @@ class Host:
         elif kind in ("dir", "checkout"):
             shutil.rmtree(self.p(target))
         else:
-            if target == TIMER:
-                self.run(["systemctl", "disable", "--now", "kagari-mvi.timer"])
+            if target in UNIT_NAMES:
+                self.run(["systemctl", "disable", "--now", UNIT_NAMES[target]])
             os.remove(self.p(target))
             if kind == "unit" and target == SERVICE:
                 self.run(["systemctl", "daemon-reload"])
 
-    def load_ref(self) -> Optional[str]:
+    def receipt_value(self, key: str) -> object:
         try:
             with open(self.p(RECEIPT), encoding="utf-8") as handle:
-                ref = json.load(handle).get("kumiki_ref")
-            return ref if isinstance(ref, str) and ref and not ref.startswith("-") else None
+                return json.load(handle).get(key)
         except (OSError, ValueError, AttributeError):
             return None
 
+    def load_ref(self) -> Optional[str]:
+        ref = self.receipt_value("kumiki_ref")
+        return ref if isinstance(ref, str) and ref and not ref.startswith("-") else None
+
     def load_slots(self) -> Optional[int]:
-        try:
-            with open(self.p(RECEIPT), encoding="utf-8") as handle:
-                count = json.load(handle).get("slots")
-            return count if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= consts.MAX_SLOTS else None
-        except (OSError, ValueError, AttributeError):
-            return None
+        count = self.receipt_value("slots")
+        return count if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= consts.MAX_SLOTS else None
 
     def load(self) -> Dict[str, str]:
         try:
@@ -249,15 +257,16 @@ class Host:
         with open(path, "w", encoding="utf-8") as handle:
             pinned = self.kumiki_ref if self.made_checkout or not self.recorded_ref else self.recorded_ref
             count = self.slots if self.made_slots or not self.recorded_slots else self.recorded_slots
-            json.dump({"items": items, "kumiki_ref": pinned, "slots": count, "updated": int(self.now())},
-                      handle, indent=2, sort_keys=True)
+            bind = self.api_bind if self.made_api or not self.recorded_api else self.recorded_api
+            json.dump({"items": items, "kumiki_ref": pinned, "slots": count, "api_bind": bind,
+                       "updated": int(self.now())}, handle, indent=2, sort_keys=True)
 
     def plan(self) -> List[str]:
         return [item for item in IDS if self.fingerprint(item) is None]
 
     def timer_to_enable(self, plan: List[str]) -> bool:
         """True when the units were just created, or exist but the timer is not enabled (a retry)."""
-        if any(item.startswith("unit:") for item in plan):
+        if any(item in ("unit:" + SERVICE, "unit:" + TIMER) for item in plan):
             return True
         present = all(os.path.isfile(self.p(path)) for path in (SERVICE, TIMER))
         return present and not self.ok(["systemctl", "is-enabled", "kagari-mvi.timer"])
@@ -317,8 +326,8 @@ class Host:
                     self.out("diagnostic: %s differs from what KAGARI makes; not adopted, left as is" % item)
                 else:
                     self.out("exists, not in the receipt (not adopted): %s" % item)
-        enable = self.timer_to_enable(plan)
-        self.out("plan:" if plan or enable else "plan: nothing to do")
+        enable, api_enable = self.timer_to_enable(plan), units.api_to_enable(self, plan)
+        self.out("plan:" if plan or enable or api_enable else "plan: nothing to do")
         for item in plan:
             if item.startswith("checkout:") and self.conflict(item.split(":", 1)[1]):
                 self.out("  conflict %s: exists and is not an empty directory (install stops here; "
@@ -327,15 +336,15 @@ class Host:
                 self.out("  create %s" % item)
         if enable:
             self.out("  enable kagari-mvi.timer")
+        if api_enable:
+            self.out("  enable kagari-mvi-api.service")
         if dry_run:
             return 0
         for item in plan:
             self.create(item)
             receipt[item] = self.fingerprint(item) or ""
             self.save(receipt)  # at once: a failure later on must not lose what was created
-        if enable:
-            self.run(["systemctl", "daemon-reload"])
-            self.run(["systemctl", "enable", "--now", "kagari-mvi.timer"])
+        units.enable(self, enable, api_enable)
         if plan:
             self.out("installed %d item(s)" % len(plan))
         return 0
@@ -380,9 +389,8 @@ class Host:
                     continue
                 receipt[item] = self.fingerprint(item) or ""
                 self.save(receipt)
-            if any(item.startswith("unit:") for item in todo):  # not a timer that a person stopped
-                self.run(["systemctl", "daemon-reload"])
-                self.run(["systemctl", "enable", "--now", "kagari-mvi.timer"])
+            # not a timer (or the API service) that a person stopped: only what was made again here
+            units.enable(self, any(item in ("unit:" + SERVICE, "unit:" + TIMER) for item in todo), "unit:" + API_SERVICE in todo)
         finally:
             self.save(receipt)
         if stuck:
@@ -392,7 +400,7 @@ class Host:
     def reinstall(self, args: Optional[Sequence[str]] = None) -> int:
         """`uninstall`, then the NEW checkout's own `install` in another process (kagari_mvi_update.py)."""
         import kagari_mvi_update as update
-        given = ["--slots", str(self.asked_slots)] if self.asked_slots else []
+        given = (["--slots", str(self.asked_slots)] if self.asked_slots else []) + (["--api-bind", self.asked_api] if self.asked_api else [])
         return update.reinstall(self, given if args is None else args)
 
     def service_busy(self) -> bool:
@@ -438,6 +446,7 @@ class Host:
         if not listed:
             self.out("diagnostic: no target repository is registered (run `register OWNER/REPO`)")
         self.out("slots      N=%s" % self.slots_now(receipt))
+        self.out(api.status_line(self.p, self.run, lambda note: self.out("diagnostic: " + note)))
         for line in self.credentials():
             self.out("diagnostic: " + line)
         return 0
@@ -470,8 +479,8 @@ class Host:
                     left.append(item)
                     self.out("diagnostic: %s contains %s, which is left as is; not removed" % (item, inside[0]))
                 elif state == "missing":
-                    if item == "unit:" + TIMER:  # the file was removed by hand: the timer may still run
-                        self.ok(["systemctl", "disable", "--now", "kagari-mvi.timer"])
+                    if item.split(":", 1)[1] in UNIT_NAMES:  # the file was removed by hand: the unit may still run
+                        self.ok(["systemctl", "disable", "--now", UNIT_NAMES[item.split(":", 1)[1]]])
                     self.out("already gone: %s" % item)
                     del receipt[item]
                 elif state == "ok" and kind in KEPT_KINDS and not purge:

@@ -24,6 +24,7 @@ class FakeSystem:
         self.claude_calls, self.git_fails = [], False
         self.owners, self.remote, self.service_state = {}, host.KUMIKI_URL, "inactive"
         self.children, self.child_fails = [], False  # `python3 <checkout>/.../kagari_mvi.py install ...` (#598)
+        self.units_on = set()  # enabled units other than the timer, which is `enabled` (#611: the API service)
 
     def __call__(self, args, cwd=None, input=None, timeout=None):
         args = list(args)
@@ -59,7 +60,7 @@ class FakeSystem:
         if name == "git" and "status" in args:
             return self.dirty
         if name == "systemctl" and args[1] == "is-enabled":
-            if not self.enabled:
+            if not (self.enabled if last == "kagari-mvi.timer" else last in self.units_on):
                 raise CommandError(args, 1, "disabled")
             return ""
         if name == "visudo":  # was the file already live when it was checked?
@@ -70,7 +71,9 @@ class FakeSystem:
         if name == "chown":  # a chown may clear setgid: only a chmod after it keeps the mode
             os.chmod(last, os.stat(last).st_mode & 0o777)
             self.owners[last] = args[-2]
-        if name == "systemctl" and args[1] == "enable":
+        if name == "systemctl" and args[1] in ("enable", "disable") and last != "kagari-mvi.timer":
+            (self.units_on.add if args[1] == "enable" else self.units_on.discard)(last)
+        elif name == "systemctl" and args[1] == "enable":
             self.enabled = True
         elif name == "systemctl" and args[1] == "disable":
             self.enabled = False

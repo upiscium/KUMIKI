@@ -1,0 +1,421 @@
+"""#611: the read-only API (`api-serve`) and the `kagari-mvi-api.service` that `install` generates (ADR-0014 stage 1)."""
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import kagari_mvi as mvi  # noqa: E402
+import kagari_mvi_api as api  # noqa: E402
+import kagari_mvi_host as host  # noqa: E402
+import kagari_mvi_orientation as orientation  # noqa: E402
+from kagari_mvi_exec import CommandError, subprocess_runner  # noqa: E402
+from test_kagari_mvi_host import FakeSystem, HostBase  # noqa: E402
+
+TOKEN = "deadbeefcafe0611"  # the random part of a mark: a run identifier, never answered
+UNIT_OUT = {"kagari-mvi.service": "ActiveState=active\nStateChangeTimestamp=Mon 2026-12-07 10:00:00 UTC\n",
+            "kagari-mvi.timer": "ActiveState=active\nNextElapseUSecRealtime=Mon 2026-12-07 10:10:00 UTC\n"}
+
+
+class FakeRun:
+    """systemctl from a table; the scan (`sh -c SCAN_SCRIPT`) runs for real, or returns `scan`, or fails."""
+
+    def __init__(self, scan=None, fail=False):
+        self.scan, self.fail, self.calls = scan, fail, []
+
+    def __call__(self, args, cwd=None, input=None, timeout=None):
+        args = list(args)
+        self.calls.append(args)
+        if args[0] == "systemctl":
+            return UNIT_OUT.get(args[-1], "")
+        if self.fail:
+            raise CommandError(args, 1, "sudo: a password is required")
+        return subprocess_runner(args, timeout=timeout) if self.scan is None else self.scan
+
+
+class ApiBase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.workdir = os.path.join(self.tmp, "srv")
+        self.odir = os.path.join(self.tmp, "orientation")
+        self.targets = os.path.join(self.tmp, "targets")
+        self.slots_conf = os.path.join(self.tmp, "slots")
+        os.makedirs(os.path.join(self.workdir, "wt", "own-a__repo_611"))
+        os.makedirs(self.odir)
+        self.write(self.targets, "own-a/repo_611 alice\np/q bob 2\n# x/y\n")
+        self.write(self.slots_conf, "2\n")
+        self.logs, self.now = [], time.time()
+        self.run = FakeRun()
+        self.observer = self.make_observer()
+
+    def make_observer(self, run=None):
+        return api.Observer(run=run or self.run, workdir=self.workdir, slots_config=self.slots_conf,
+                            targets=self.targets, orientation_dir=self.odir, now=lambda: self.now,
+                            scan_prefix=[], log=self.logs.append)
+
+    def write(self, path, text):
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def snapshot(self, name, **extra):
+        doc = orientation.error_snapshot(name.replace("__", "/"), "github_api_failed", "2026-12-07T01:00:00Z")
+        doc.update(extra)
+        self.write(os.path.join(self.odir, "orientation-%s.json" % name), json.dumps(doc))
+        return doc
+
+    def audit(self, number, age):
+        path = os.path.join(self.workdir, "wt", "own-a__repo_611", "issue-%d.audit.jsonl" % number)
+        self.write(path, '{"tool": "Bash"}\n')
+        os.utime(path, (self.now - age, self.now - age))
+        return path
+
+    def sleeper(self, mark):
+        proc = subprocess.Popen(["sleep", "60"], env=dict(os.environ, KAGARI_RUN=mark))
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        return proc
+
+    def mine(self, doc):  # other runs (this very test run has a KAGARI_RUN) are not ours to check
+        return [run for run in doc["runs"] if run["repo"] == "own-a/repo_611"]
+
+    def serve(self, observer=None):
+        server = api.Server(("127.0.0.1", 0), observer or self.observer, self.logs.append)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        return server
+
+    def request(self, server, method, path):
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
+        try:
+            conn.request(method, path)
+            reply = conn.getresponse()
+            return reply.status, {k.lower(): v for k, v in reply.getheaders()}, reply.read()
+        finally:
+            conn.close()
+
+    def get(self, server, path):
+        status, headers, body = self.request(server, "GET", path)
+        self.assertEqual(headers["content-type"], "application/json")
+        return status, json.loads(body)
+
+
+class MethodTest(ApiBase):
+    def test_only_get_and_head_are_served_and_every_other_method_is_405(self):  # AC1
+        server = self.serve()
+        for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS", "CONNECT", "TRACE", "BREW"):
+            for path in ("/healthz", "/v1/status", "/v1/orientation", "/nowhere"):
+                status, headers, body = self.request(server, method, path)
+                with self.subTest(method=method, path=path):
+                    self.assertEqual(status, 405)
+                    self.assertEqual(headers["allow"], "GET, HEAD")
+                    self.assertEqual(json.loads(body), {"error": "method_not_allowed"})
+        self.assertEqual(self.get(server, "/healthz"), (200, {"status": "ok"}))
+        status, headers, body = self.request(server, "HEAD", "/healthz")
+        self.assertEqual((status, body, headers["content-type"]), (200, b"", "application/json"))
+        self.assertEqual(self.get(server, "/etc/passwd")[0], 404)  # fixed paths only
+
+    def test_a_response_over_the_size_limit_is_refused(self):  # AC6 (要件 6)
+        server = self.serve()
+        with mock.patch.object(api, "MAX_RESPONSE_BYTES", 10):
+            self.assertEqual(self.get(server, "/v1/status"), (500, {"error": "too_large"}))
+        self.assertEqual(self.get(server, "/v1/status")[0], 200)
+
+
+class RunTest(ApiBase):
+    def test_a_real_process_with_a_mark_gives_repo_issue_stage_and_start(self):  # AC2
+        before = int(time.time())
+        proc = self.sleeper("own-a__repo_611:7:test:" + TOKEN)
+        time.sleep(0.3)
+        doc = self.observer.status()
+        self.assertEqual(doc["observation"], {"status": "ok", "error_code": None})
+        runs = self.mine(doc)
+        self.assertEqual([(r["repo"], r["issue"], r["stage"]) for r in runs], [("own-a/repo_611", 7, "test")])
+        started = api.iso(before)
+        self.assertLessEqual(abs(int(time.mktime(time.strptime(runs[0]["started_at"], "%Y-%m-%dT%H:%M:%SZ")))
+                                 - int(time.mktime(time.strptime(started, "%Y-%m-%dT%H:%M:%SZ")))), 3)
+        self.assertEqual(runs[0]["last_activity_at"], runs[0]["started_at"])  # test: the start
+        self.assertFalse(runs[0]["suspected_stuck"])
+        self.assertEqual(self.run.calls[-1], ["sh", "-c", api.SCAN_SCRIPT])  # no mark passed as an argument
+        proc.kill()
+
+    def test_agent_activity_is_the_audit_time_and_stuck_past_the_threshold(self):  # AC3
+        self.sleeper("own-a__repo_611:8:agent:" + TOKEN)
+        time.sleep(0.3)
+        path = self.audit(8, api.STUCK_AGENT_SECONDS + 60)
+        run = self.mine(self.observer.status())[0]
+        self.assertEqual(run["last_activity_at"], api.iso(os.stat(path).st_mtime))
+        self.assertTrue(run["suspected_stuck"])
+        self.audit(8, api.STUCK_AGENT_SECONDS - 60)  # the hook wrote a minute ago
+        self.assertFalse(self.mine(self.observer.status())[0]["suspected_stuck"])
+
+    def test_no_process_no_run_even_with_an_audit_file(self):  # AC3
+        proc = self.sleeper("own-a__repo_611:9:agent:" + TOKEN)
+        time.sleep(0.3)
+        self.audit(9, api.STUCK_AGENT_SECONDS + 60)
+        self.assertEqual(len(self.mine(self.observer.status())), 1)
+        proc.kill()
+        proc.wait()
+        doc = self.observer.status()
+        self.assertEqual(doc["observation"]["status"], "ok")
+        self.assertEqual(self.mine(doc), [])
+
+    def test_thresholds_per_stage_from_the_start(self):  # AC3
+        start = int(self.now)
+        lines = "".join("%d own-a__repo_611:%d:%s:%s %d\n" % (100 + i, i, stage, TOKEN, start - age)
+                        for i, (stage, age) in enumerate([("test", api.TEST_TIMEOUT + 1), ("test", 60),
+                                                          ("review", api.STUCK_REVIEW_SECONDS + 1), ("review", 60),
+                                                          ("agent", api.STUCK_AGENT_SECONDS + 1)], start=1))
+        lines += "106 own-a__repo_611:1:test:%s %d\n" % (TOKEN, start - 5)  # a child: the earliest start wins
+        lines += "107 something-else 5\n"  # not a runner mark: not a run
+        runs = self.make_observer(FakeRun(scan=lines)).status()["runs"]
+        self.assertEqual([(r["issue"], r["stage"], r["suspected_stuck"]) for r in runs],
+                         [(1, "test", True), (2, "test", False), (3, "review", True), (4, "review", False),
+                          (5, "agent", True)])  # no audit file: the start
+        self.assertEqual(api.STUCK_TEST_SECONDS, api.TEST_TIMEOUT)
+
+
+class ObservationErrorTest(ApiBase):
+    def test_a_failed_scan_is_an_error_and_never_reads_as_nothing_running(self):  # AC4
+        server = self.serve(self.make_observer(FakeRun(fail=True)))
+        status, doc = self.get(server, "/v1/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["observation"], {"status": "error", "error_code": "process_scan_failed"})
+        self.assertIsNone(doc["runs"])  # not []: "unknown", not "nothing runs"
+        self.assertIsNone(doc["slots"]["used"])
+        self.assertIn("api: observation failed: process_scan_failed", self.logs)
+        ok = self.make_observer(FakeRun(scan="")).status()  # a good scan with no process: [] and ok
+        self.assertEqual((ok["runs"], ok["observation"]["status"]), ([], "ok"))
+
+    def test_malformed_scan_output_is_an_error(self):  # AC4
+        doc = self.make_observer(FakeRun(scan="12 own-a__repo_611:1:agent:ab\ngarbage line here x\n")).status()
+        self.assertEqual(doc["observation"], {"status": "error", "error_code": "invalid_scan_output"})
+        self.assertIsNone(doc["runs"])
+
+    def test_slots_held_are_counted_and_released_at_once(self):  # 要件 3
+        import kagari_mvi_slots as slots
+        held = slots.acquire(self.workdir, 2, 1, lambda _: None)
+        self.addCleanup(os.close, held[0])
+        doc = self.make_observer(FakeRun(scan="")).status()
+        self.assertEqual(doc["slots"], {"n": 2, "used": 1})
+        second = slots.acquire(self.workdir, 2, 2, lambda _: None)  # the API let go of slot 2 at once
+        self.assertEqual(second[1], 2)
+        os.close(second[0])
+
+
+class OrientationTest(ApiBase):
+    def test_only_a_registered_targets_snapshot_and_bad_names_are_404(self):  # AC5
+        want = self.snapshot("own-a__repo_611")
+        self.snapshot("x__y")  # a file, but not registered
+        server = self.serve()
+        self.assertEqual(self.get(server, "/v1/orientation/own-a__repo_611"), (200, want))
+        for name in ("x__y", "p__q", "", "../own-a__repo_611", "..%2Fown-a__repo_611", "own-a__repo_611/x",
+                     "own-a/repo_611", "own-a__repo_611.json", "%2e%2e", "..", "own-a__.."):
+            with self.subTest(name=name):
+                self.assertEqual(self.get(server, "/v1/orientation/" + name), (404, {"error": "not_found"}))
+        status, index = self.get(server, "/v1/orientation")
+        self.assertEqual(status, 200)
+        self.assertEqual(index["targets"], [{"name": "own-a__repo_611", "produced_at": "2026-12-07T01:00:00Z",
+                                             "repo": "own-a/repo_611"},
+                                            {"name": "p__q", "produced_at": None, "repo": "p/q"}])
+
+    def test_a_snapshot_of_another_schema_is_not_served(self):  # AC5
+        self.snapshot("own-a__repo_611", schema="kagari.mvi.orientation/v1")
+        self.assertEqual(self.get(self.serve(), "/v1/orientation/own-a__repo_611")[0], 404)
+
+
+class AllowListTest(ApiBase):
+    def test_no_field_outside_the_allow_list_is_answered(self):  # AC6
+        secret = ["ghp_SECRETTOKEN", "comment text that must not leave", self.tmp, "/srv/kagari", TOKEN]
+        self.snapshot("own-a__repo_611", token=secret[0], body=secret[1],
+                      issues=[{"number": 1, "state": "blocked", "blocked_kind": None, "comment": secret[1],
+                               "path": self.tmp + "/srv/kagari/wt", "env": {"GH_TOKEN": secret[0]}}],
+                      observation={"status": "ok", "error_code": None, "session_id": TOKEN})
+        self.audit(3, 10)
+        scan = "55 own-a__repo_611:3:agent:%s %d\n" % (TOKEN, int(self.now) - 30)
+        server = self.serve(self.make_observer(FakeRun(scan=scan)))
+        for path in ("/v1/orientation/own-a__repo_611", "/v1/orientation", "/v1/status", "/healthz"):
+            status, headers, body = self.request(server, "GET", path)
+            text = body.decode("utf-8")
+            for word in secret:
+                self.assertNotIn(word, text, path)
+        doc = self.get(server, "/v1/orientation/own-a__repo_611")[1]
+        self.assertEqual(set(doc), set(api.SNAPSHOT_SHAPE))
+        self.assertEqual(doc["issues"], [{"number": 1, "state": "blocked", "blocked_kind": None}])
+        status = self.get(server, "/v1/status")[1]
+        self.assertEqual(set(status), {"schema", "produced_at", "service", "timer", "slots", "runs", "observation"})
+        self.assertEqual(set(status["runs"][0]), {"repo", "issue", "stage", "started_at", "last_activity_at",
+                                                  "suspected_stuck"})
+        self.assertEqual(status["service"], {"state": "active", "since": "2026-12-07 10:00:00 UTC"})
+        self.assertEqual(status["timer"], {"state": "active", "next": "2026-12-07 10:10:00 UTC"})
+
+
+class NoWriteTest(ApiBase):
+    def tree(self):
+        found = {}
+        for top, dirs, files in os.walk(self.tmp):
+            for name in dirs + files:
+                path = os.path.join(top, name)
+                info = os.lstat(path)
+                found[path] = (info.st_size, info.st_mtime_ns, info.st_mode)
+        return found
+
+    def test_serving_every_path_writes_no_file_and_nothing_to_github(self):  # AC9
+        import kagari_mvi_slots as slots
+        held = slots.acquire(self.workdir, 1, 1, lambda _: None)  # the slot directory and one file exist
+        self.addCleanup(os.close, held[0])
+        self.snapshot("own-a__repo_611")
+        self.audit(4, 10)
+        self.sleeper("own-a__repo_611:4:agent:" + TOKEN)
+        time.sleep(0.3)
+        before = self.tree()
+        server = self.serve()
+        for method in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH"):
+            for path in ("/healthz", "/v1/status", "/v1/orientation", "/v1/orientation/own-a__repo_611",
+                         "/v1/orientation/p__q", "/v1/orientation/../x"):
+                self.request(server, method, path)
+        self.assertEqual(self.tree(), before)
+        for call in self.run.calls:  # only `systemctl show` and the read-only scan; no gh, git, curl
+            self.assertTrue(call[:2] == ["systemctl", "show"] or call == ["sh", "-c", api.SCAN_SCRIPT], call)
+        script = api.SCAN_SCRIPT.replace("2>/dev/null", "")
+        for word in (">", "kill", "rm ", "mkdir", "touch", "tee"):
+            self.assertNotIn(word, script)
+        self.assertEqual(list(api.SCAN_PREFIX), ["sudo", "-n", "-u", "kagari-agent", "-H", "--"])
+
+
+class BindTest(unittest.TestCase):
+    def test_missing_or_bad_config_binds_the_loopback_and_logs_why(self):  # AC7
+        with tempfile.TemporaryDirectory() as tmp:
+            path, logs = os.path.join(tmp, "api"), []
+            self.assertEqual(api.read_bind(path, logs.append), ("127.0.0.1", 30003))
+            self.assertIn("cannot be read", logs[-1])
+            for bad in ("0.0.0.0", "lan-host:80", "1.2.3.4:99999", "1.2.3.4:0", "::1:80", "[1.2.3.4]:80", "", "a b"):
+                with open(path, "w") as handle:
+                    handle.write(bad + "\n")
+                logs.clear()
+                with self.subTest(bad=bad):
+                    self.assertEqual(api.read_bind(path, logs.append), ("127.0.0.1", 30003))
+                    self.assertIn("must hold one line HOST:PORT", logs[0])
+                    self.assertIn("loopback 127.0.0.1:30003", logs[0])
+            for good, want in (("0.0.0.0:30003", ("0.0.0.0", 30003)), ("[::1]:8080", ("::1", 8080))):
+                with open(path, "w") as handle:
+                    handle.write(good + "\n")
+                self.assertEqual(api.read_bind(path, logs.append), want)
+
+    def test_the_server_binds_the_config_when_good_and_the_loopback_otherwise(self):  # AC7
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        with tempfile.TemporaryDirectory() as tmp:
+            path, logs = os.path.join(tmp, "api"), []
+            server = api.build_server(path, api.Observer(), logs.append, default=("127.0.0.1", 0))  # no file
+            self.assertEqual(server.server_address[0], "127.0.0.1")
+            server.server_close()
+            self.assertTrue(any("cannot be read" in line and "loopback" in line for line in logs))
+            with open(path, "w") as handle:
+                handle.write("127.0.0.1:%d\n" % port)
+            logs.clear()
+            server = api.build_server(path, api.Observer(), logs.append, default=("127.0.0.1", 0))
+            self.assertEqual(server.server_address[:2], ("127.0.0.1", port))
+            server.server_close()
+            self.assertFalse(any("loopback" in line for line in logs))  # a good file: no reason to give
+
+
+class ChildSystem(FakeSystem):
+    """The new checkout's install, which also reads --api-bind (#598 flow)."""
+
+    def child(self, args):
+        self.children.append(args)
+        rest = args[3:]
+        value = rest[rest.index("--api-bind") + 1] if "--api-bind" in rest else None
+        child = host.Host(self.root, run=self, out=lambda _: None, api_bind=value)
+        return str(child.install())
+
+
+class InstallTest(HostBase):
+    def test_install_api_bind_makes_the_config_the_service_and_the_receipt(self):  # AC8
+        self.host = host.Host(self.root, run=self.sys, out=self.lines.append, api_bind="0.0.0.0:30003")
+        self.assertEqual(self.host.install(dry_run=True), 0)
+        self.assertIn("  enable kagari-mvi-api.service", self.lines)
+        self.host.install()
+        self.assertEqual(self.read(host.API_CONF), "0.0.0.0:30003\n")
+        unit = self.read(host.API_SERVICE)
+        for line in ("Type=simple", "User=kagari-runner", "Restart=on-failure", "WantedBy=multi-user.target",
+                     "ExecStart=/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py api-serve" % host.CHECKOUT):
+            self.assertIn(line + "\n", unit)
+        self.assertIn(["systemctl", "enable", "--now", "kagari-mvi-api.service"], self.sys.calls)
+        data = json.loads(self.read(host.RECEIPT))
+        self.assertEqual(data["api_bind"], "0.0.0.0:30003")
+        self.assertIn("unit:" + host.API_SERVICE, data["items"])
+        self.assertIn("conf:" + host.API_CONF, data["items"])
+        self.sys.service_state = "active"
+        self.lines.clear()
+        self.host.status()
+        self.assertIn("api        bind 0.0.0.0:30003 (kagari-mvi-api.service active)", self.lines)
+        self.assertTrue(any(line.startswith("ok") and host.API_SERVICE in line for line in self.lines))
+
+    def test_default_is_the_loopback_and_a_bad_bind_is_refused(self):  # AC8
+        self.host.install()
+        self.assertEqual(self.read(host.API_CONF), "127.0.0.1:30003\n")
+        for bad in ("0.0.0.0", "lan:80", "1.2.3.4:70000"):
+            with self.assertRaises(ValueError):
+                host.Host(self.root, run=self.sys, out=self.lines.append, api_bind=bad)
+        self.assertEqual(mvi.parse_args(["install", "--api-bind", "0.0.0.0:1"]).api_bind, "0.0.0.0:1")
+        self.assertEqual(mvi.parse_args(["reinstall", "--api-bind", "0.0.0.0:1"]).api_bind, "0.0.0.0:1")
+
+    def test_uninstall_disables_and_removes_the_service_and_the_config(self):  # AC8
+        self.host.install()
+        self.host.uninstall()
+        self.assertIn(["systemctl", "disable", "--now", "kagari-mvi-api.service"], self.sys.calls)
+        self.assertFalse(os.path.exists(self.path(host.API_SERVICE)))
+        self.assertFalse(os.path.exists(self.path(host.API_CONF)))
+        self.assertFalse(any(key.endswith(("kagari-mvi-api.service", "/api")) for key in self.host.load()))
+
+    def test_reinstall_keeps_the_receipts_bind_unless_told(self):  # AC8
+        self.sys = ChildSystem(self.root)
+        host.Host(self.root, run=self.sys, out=self.lines.append, api_bind="192.168.1.5:30003").install()
+        self.assertEqual(host.Host(self.root, run=self.sys, out=self.lines.append).reinstall(), 0)
+        self.assertEqual(self.read(host.API_CONF), "192.168.1.5:30003\n")
+        self.assertEqual(json.loads(self.read(host.RECEIPT))["api_bind"], "192.168.1.5:30003")
+        changed = host.Host(self.root, run=self.sys, out=self.lines.append, api_bind="0.0.0.0:30010")
+        self.assertEqual(changed.reinstall(), 0)
+        self.assertEqual(self.sys.children[-1][3:], ["--api-bind", "0.0.0.0:30010"])
+        self.assertEqual(self.read(host.API_CONF), "0.0.0.0:30010\n")
+        self.assertEqual(json.loads(self.read(host.RECEIPT))["api_bind"], "0.0.0.0:30010")
+
+    def test_existing_timer_and_units_are_unchanged(self):  # AC10
+        self.host.install()
+        self.assertTrue(self.sys.enabled)  # the worker's timer, as before
+        self.assertEqual(self.read(host.SERVICE), host.unit_texts()[host.SERVICE])
+        self.assertIn(["systemctl", "enable", "--now", "kagari-mvi.timer"], self.sys.calls)
+        self.lines.clear()
+        self.host.install()
+        self.assertEqual(self.lines[-1], "plan: nothing to do")
+
+
+class ReadmeTest(unittest.TestCase):
+    def test_readme_names_what_the_code_does(self):  # README の記述と実装の名前・値
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md"), encoding="utf-8") as handle:
+            sec = handle.read().split("## 読み取りの API", 1)[1].split("\n## ", 1)[0]
+        for word in ("kagari-mvi-api.service", "Type=simple", "User=kagari-runner", "Restart=on-failure", "api-serve",
+                     api.CONFIG, api.DEFAULT_BIND, "--api-bind", "405", "/healthz", "/v1/status", "/v1/orientation",
+                     api.STATUS_SCHEMA, "MAX_RESPONSE_BYTES", "suspected_stuck", "STUCK_AGENT_SECONDS", "20 分",
+                     "STUCK_REVIEW_SECONDS", "10 分", "TEST_TIMEOUT", ".audit.jsonl", "KAGARI_RUN") + api.ERRORS:
+            self.assertIn(word, sec)
+        self.assertEqual((api.STUCK_AGENT_SECONDS, api.STUCK_REVIEW_SECONDS, api.MAX_RESPONSE_BYTES),
+                         (20 * 60, 10 * 60, 512 * 1024))
+        self.assertIn("api        bind HOST:PORT (kagari-mvi-api.service", sec)
+
+
+if __name__ == "__main__":
+    unittest.main()
