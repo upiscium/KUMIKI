@@ -44,7 +44,8 @@ STUCK_REVIEW_SECONDS = 10 * 60
 STUCK_SECONDS = {"agent": STUCK_AGENT_SECONDS, "test": STUCK_TEST_SECONDS, "review": STUCK_REVIEW_SECONDS}
 ERRORS = ("process_scan_failed", "invalid_scan_output", "slots_unreadable")
 UNITS = {"service": ("kagari-mvi.service", "StateChangeTimestamp", "since"),
-         "timer": ("kagari-mvi.timer", "NextElapseUSecRealtime", "next")}
+         "timer": ("kagari-mvi.timer", "NextElapseUSecMonotonic", "next")}
+TIMER_REALTIME = "NextElapseUSecRealtime"  # empty for OnBootSec/OnUnitInactiveSec; read beside the monotonic (#619)
 AGENT = "kagari-agent"
 SCAN_PREFIX = ("sudo", "-n", "-u", AGENT, "-H", "--")
 OWNER, REPO_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", r"[A-Za-z0-9._-]+"
@@ -54,6 +55,9 @@ SCAN_LINE = re.compile(r"([0-9]+) (\S+) ([0-9]+)")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 SYSTEMD_TIME = re.compile(r"[A-Z][a-z]{2} ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?: ([A-Za-z0-9+_-]{1,8}))?")
 UNIT_STATE = re.compile(r"[a-z-]{1,20}")
+SPAN_PART = re.compile(r"([0-9]{1,12}(?:\.[0-9]{1,9})?)(y|month|w|d|h|min|s|ms|us)")  # systemd's format_timespan
+SPAN_SECONDS = {"y": 31557600, "month": 2629800, "w": 604800, "d": 86400, "h": 3600, "min": 60, "s": 1,
+                "ms": 1e-3, "us": 1e-6}
 
 # Runs as the agent user and only reads /proc: for each of its own processes whose environment holds KAGARI_RUN,
 # one line `<pid> <mark> <start, epoch seconds>`. No argument is taken (no mark is passed in); nothing is stopped.
@@ -79,6 +83,28 @@ class ObservationError(Exception):
 
 def iso(seconds: float) -> str:
     return datetime.datetime.fromtimestamp(int(seconds), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def timespan(text: str) -> Optional[float]:
+    """Seconds of a systemd time span (`1w 2d 28min 45.684329s`); None when it is empty, `0` or malformed."""
+    parts = text.split()
+    matches = [SPAN_PART.fullmatch(part) for part in parts]
+    if not parts or not all(matches):
+        return None
+    seconds = sum(float(m.group(1)) * SPAN_SECONDS[m.group(2)] for m in matches if m)
+    return seconds if seconds > 0 else None
+
+
+def utc_seconds(text: str) -> Optional[float]:
+    """Epoch seconds of a systemd timestamp shown in UTC (`Mon 2026-12-07 10:10:00 UTC`); None otherwise."""
+    when = SYSTEMD_TIME.fullmatch(text.strip())
+    if not when or when.group(2) != "UTC":
+        return None
+    try:
+        parsed = datetime.datetime.strptime(when.group(1), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=datetime.timezone.utc).timestamp()
 
 
 def parse_bind(text: str) -> Optional[Tuple[str, int]]:
@@ -172,15 +198,29 @@ class Observer:
         self.last_at, self.generation = 0.0, 0
 
     def unit(self, name: str, prop: str, field: str) -> Dict[str, Any]:
+        timer = prop == "NextElapseUSecMonotonic"
+        extra = ["-p", TIMER_REALTIME] if timer else []
         try:
-            out = self.run(["systemctl", "show", "-p", "ActiveState", "-p", prop, name])
+            out = self.run(["systemctl", "show", "-p", "ActiveState", "-p", prop] + extra + [name])
         except (CommandError, OSError):
             return {"state": "unknown", field: None}
         values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         state = values.get("ActiveState", "")
+        state = state if UNIT_STATE.fullmatch(state) else "unknown"
+        if timer:
+            return {"state": state, field: self.next_elapse(values.get(prop, ""), values.get(TIMER_REALTIME, ""))}
         when = SYSTEMD_TIME.fullmatch(values.get(prop, "").strip())
-        return {"state": state if UNIT_STATE.fullmatch(state) else "unknown",
-                field: " ".join(part for part in when.groups() if part) if when else None}
+        return {"state": state, field: " ".join(part for part in when.groups() if part) if when else None}
+
+    def next_elapse(self, monotonic: str, realtime: str) -> Optional[str]:
+        """The timer's next elapse as UTC `YYYY-MM-DDTHH:MM:SSZ` (#619): the monotonic one is moved to wall time by
+        its distance from the monotonic clock now; the earlier of it and a UTC realtime one; None if neither reads."""
+        found = [utc_seconds(realtime)]
+        span = timespan(monotonic)
+        if span is not None:
+            found.append(self.now() + (span - self.clock()))
+        known = [seconds for seconds in found if seconds is not None]
+        return iso(min(known)) if known else None
 
     def scan(self) -> List[Tuple[str, str, int, int]]:
         """(owner, repo name, issue, stage, start) per run, earliest start of the run's processes."""
