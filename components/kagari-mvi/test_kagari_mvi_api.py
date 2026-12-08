@@ -22,7 +22,8 @@ from test_kagari_mvi_host import FakeSystem, HostBase  # noqa: E402
 
 TOKEN = "deadbeefcafe0611"  # the random part of a mark: a run identifier, never answered
 UNIT_OUT = {"kagari-mvi.service": "ActiveState=active\nStateChangeTimestamp=Mon 2026-12-07 10:00:00 UTC\n",
-            "kagari-mvi.timer": "ActiveState=active\nNextElapseUSecRealtime=Mon 2026-12-07 10:10:00 UTC\n"}
+            "kagari-mvi.timer": "ActiveState=active\nNextElapseUSecRealtime=Mon 2026-12-07 10:10:00 UTC\n"
+                                "NextElapseUSecMonotonic=0\n"}
 
 
 class FakeRun:
@@ -39,6 +40,20 @@ class FakeRun:
         if self.fail:
             raise CommandError(args, 1, "sudo: a password is required")
         return subprocess_runner(args, timeout=timeout) if self.scan is None else self.scan
+
+
+class TableRun(FakeRun):
+    """FakeRun whose systemctl answers come from the given table (#619)."""
+
+    def __init__(self, table):
+        super().__init__(scan="")
+        self.table = table
+
+    def __call__(self, args, cwd=None, input=None, timeout=None):
+        if args[0] == "systemctl":
+            self.calls.append(list(args))
+            return self.table.get(args[-1], "")
+        return super().__call__(args, cwd=cwd, input=input, timeout=timeout)
 
 
 class ApiBase(unittest.TestCase):
@@ -261,7 +276,53 @@ class AllowListTest(ApiBase):
         self.assertEqual(set(status["runs"][0]), {"repo", "issue", "stage", "started_at", "last_activity_at",
                                                   "suspected_stuck"})
         self.assertEqual(status["service"], {"state": "active", "since": "2026-12-07 10:00:00 UTC"})
-        self.assertEqual(status["timer"], {"state": "active", "next": "2026-12-07 10:10:00 UTC"})
+        self.assertEqual(status["timer"], {"state": "active", "next": "2026-12-07T10:10:00Z"})
+
+
+class TimerNextTest(ApiBase):  # #619
+    def timer(self, out):
+        run = TableRun(dict(UNIT_OUT, **{"kagari-mvi.timer": out}))
+        return self.make_observer(run).status(), run
+
+    def test_a_monotonic_only_timer_answers_a_wall_time_after_now(self):  # AC1
+        # OnUnitInactiveSec: Realtime is empty, Monotonic holds the elapse on the monotonic clock (self.mono = 1000 s)
+        doc, run = self.timer("ActiveState=active\nNextElapseUSecRealtime=\n"
+                              "NextElapseUSecMonotonic=1h 16min 40.5s\n")
+        self.assertRegex(doc["timer"]["next"], "^%s$" % api.STAMP.pattern)
+        self.assertEqual(doc["timer"], {"state": "active", "next": api.iso(self.now + 4600.5 - 1000)})
+        self.assertGreater(doc["timer"]["next"], api.iso(self.now))  # after now (same format sorts as time)
+        self.assertIn(["systemctl", "show", "-p", "ActiveState", "-p", "NextElapseUSecMonotonic",
+                       "-p", "NextElapseUSecRealtime", "kagari-mvi.timer"], run.calls)
+
+    def test_systemd_timespans_are_read(self):  # AC1
+        self.assertEqual(api.timespan("1w 2d 28min 45.684329s"), 604800 + 2 * 86400 + 28 * 60 + 45.684329)
+        self.assertEqual(api.timespan("1h 500ms 3us"), 3600 + 0.5 + 3e-6)
+
+    def test_the_earlier_of_realtime_and_monotonic_is_answered(self):  # AC1
+        doc = self.timer("ActiveState=active\nNextElapseUSecRealtime=Mon 2000-01-03 00:00:00 UTC\n"
+                         "NextElapseUSecMonotonic=2000s\n")[0]
+        self.assertEqual(doc["timer"]["next"], "2000-01-03T00:00:00Z")
+
+    def test_empty_or_malformed_values_give_null_and_touch_nothing_else(self):  # AC2
+        base = self.timer(UNIT_OUT["kagari-mvi.timer"])[0]
+        for value in ("", "0", "soon", "5 min", "12x", "-3s", "16min; rm", "1e9s"):
+            for realtime in ("", "n/a", "Mon 2026-12-07 10:10:00 CET", "Mon 2026-13-45 10:10:00 UTC"):
+                out = "ActiveState=active\nNextElapseUSecRealtime=%s\nNextElapseUSecMonotonic=%s\n" % (realtime, value)
+                doc = self.timer(out)[0]
+                with self.subTest(value=value, realtime=realtime):
+                    self.assertEqual(doc["timer"], {"state": "active", "next": None})
+                    self.assertEqual({k: v for k, v in doc.items() if k not in ("timer", "produced_at")},
+                                     {k: v for k, v in base.items() if k not in ("timer", "produced_at")})
+        self.assertEqual(self.timer("garbage without equals")[0]["timer"], {"state": "unknown", "next": None})
+
+    def test_status_fields_and_allow_list_are_unchanged(self):  # AC3
+        doc = self.timer("ActiveState=active\nNextElapseUSecMonotonic=1h\n")[0]
+        self.assertEqual(set(doc), {"schema", "produced_at", "service", "timer", "slots", "runs", "observation"})
+        self.assertEqual(set(doc["timer"]), {"state", "next"})
+        self.assertEqual(doc["service"], {"state": "active", "since": "2026-12-07 10:00:00 UTC"})
+        self.assertEqual(doc["slots"], {"n": 2, "used": 0})
+        self.assertEqual((doc["runs"], doc["observation"]), ([], {"status": "ok", "error_code": None}))
+        self.assertEqual(api.UNITS["service"], ("kagari-mvi.service", "StateChangeTimestamp", "since"))
 
 
 class NoWriteTest(ApiBase):
@@ -525,7 +586,9 @@ class ReadmeTest(unittest.TestCase):
                      api.CONFIG, api.DEFAULT_BIND, "--api-bind", "405", "/healthz", "/v1/status", "/v1/orientation",
                      api.STATUS_SCHEMA, "MAX_RESPONSE_BYTES", "suspected_stuck", "STUCK_AGENT_SECONDS", "20 分",
                      "STUCK_REVIEW_SECONDS", "10 分", "TEST_TIMEOUT", ".audit.jsonl", "KAGARI_RUN",
-                     "STATUS_CACHE_SECONDS", "3 秒", "CONNECTION_TIMEOUT_SECONDS", "10 秒") + api.ERRORS:
+                     "STATUS_CACHE_SECONDS", "3 秒", "CONNECTION_TIMEOUT_SECONDS", "10 秒", "NextElapseUSecMonotonic",
+                     "`YYYY-MM-DDTHH:MM:SSZ`", "スロットの確認の限界", "一瞬", "no free slot", "次の周期に再試行",
+                     "害はありません") + api.ERRORS:
             self.assertIn(word, sec)
         self.assertEqual((api.STUCK_AGENT_SECONDS, api.STUCK_REVIEW_SECONDS, api.MAX_RESPONSE_BYTES,
                           api.STATUS_CACHE_SECONDS, api.CONNECTION_TIMEOUT_SECONDS), (20 * 60, 10 * 60, 512 * 1024, 3, 10))
