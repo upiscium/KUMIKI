@@ -51,7 +51,7 @@ SCAN_PREFIX = ("sudo", "-n", "-u", AGENT, "-H", "--")
 OWNER, REPO_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", r"[A-Za-z0-9._-]+"
 NAME = re.compile(r"(%s)__(%s)" % (OWNER, REPO_NAME))  # <owner>__<repo>, the slug of a target
 MARK = re.compile(r"(%s)__(%s):([0-9]{1,9}):(agent|test|review):[0-9a-f]+" % (OWNER, REPO_NAME))
-SCAN_LINE = re.compile(r"([0-9]+) (\S+) ([0-9]+)")
+SCAN_LINE = re.compile(r"([0-9]+) (\S+) ([0-9]+) ([0-9]+) ([0-9]+)")
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 SYSTEMD_TIME = re.compile(r"[A-Z][a-z]{2} ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?: ([A-Za-z0-9+_-]{1,8}))?")
 UNIT_STATE = re.compile(r"[a-z-]{1,20}")
@@ -60,17 +60,22 @@ SPAN_SECONDS = {"y": 31557600, "month": 2629800, "w": 604800, "d": 86400, "h": 3
                 "ms": 1e-3, "us": 1e-6}
 
 # Runs as the agent user and only reads /proc: for each of its own processes whose environment holds KAGARI_RUN,
-# one line `<pid> <mark> <start, epoch seconds>`. No argument is taken (no mark is passed in); nothing is stopped.
+# one line `<pid> <mark> <start, epoch seconds> <CPU, utime+stime jiffies> <I/O, rchar+wchar bytes>` (#621). A CPU or
+# I/O value that cannot be read is 0 (the line stays). No argument is taken (no mark is passed in); nothing is stopped.
 SCAN_SCRIPT = r'''me=$(id -u); btime=$(awk '/^btime /{print $2}' /proc/stat); tck=$(getconf CLK_TCK)
 case $btime$tck in ''|*[!0-9]*) exit 1 ;; esac
+num() { case $1 in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 for d in /proc/[0-9]*; do
   [ "$d" = "/proc/$$" ] && continue
   [ "$(stat -c %u "$d" 2>/dev/null)" = "$me" ] || continue
   v=$(tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -m1 '^KAGARI_RUN=') || continue
-  t=$(sed 's/^.*) //' "$d/stat" 2>/dev/null | cut -d' ' -f20)
+  s=$(sed 's/^.*) //' "$d/stat" 2>/dev/null)
+  t=$(echo "$s" | cut -d' ' -f20)
   case $t in ''|*[!0-9]*) continue ;; esac
   case ${v#KAGARI_RUN=} in ''|*[!A-Za-z0-9._:-]*) continue ;; esac
-  echo "${d#/proc/} ${v#KAGARI_RUN=} $((btime + t / tck))"
+  u=$(num "$(echo "$s" | cut -d' ' -f12)"); k=$(num "$(echo "$s" | cut -d' ' -f13)")
+  r=$(num "$(sed -n 's/^rchar: //p' "$d/io" 2>/dev/null)"); w=$(num "$(sed -n 's/^wchar: //p' "$d/io" 2>/dev/null)")
+  echo "${d#/proc/} ${v#KAGARI_RUN=} $((btime + t / tck)) $((u + k)) $((r + w))"
 done
 exit 0'''
 
@@ -196,6 +201,7 @@ class Observer:
         self.clock, self.cache_seconds, self.lock = clock, cache_seconds, threading.Lock()
         self.last: Optional[Dict[str, Any]] = None  # the latest observation, and when (clock) it was made
         self.last_at, self.generation = 0.0, 0
+        self.moved: Dict[str, Tuple[Tuple[Any, ...], float]] = {}  # mark -> ((pids, CPU, I/O), last moved) (#621)
 
     def unit(self, name: str, prop: str, field: str) -> Dict[str, Any]:
         timer = prop == "NextElapseUSecMonotonic"
@@ -222,13 +228,14 @@ class Observer:
         known = [seconds for seconds in found if seconds is not None]
         return iso(min(known)) if known else None
 
-    def scan(self) -> List[Tuple[str, str, int, int]]:
-        """(owner, repo name, issue, stage, start) per run, earliest start of the run's processes."""
+    def scan(self) -> List[Tuple[str, str, int, str, int, Tuple[Any, ...]]]:
+        """(owner, repo name, issue, stage, start, (mark, pids, CPU, I/O)) per run: the earliest start of the run's
+        processes, and their CPU time and I/O summed (#621). The mark stays inside the API (never answered)."""
         try:
             out = self.run(self.scan_prefix + ["sh", "-c", SCAN_SCRIPT], timeout=SCAN_TIMEOUT_SECONDS)
         except (CommandError, OSError):
             raise ObservationError("process_scan_failed")
-        runs: Dict[Tuple[str, str, int, str], int] = {}
+        runs: Dict[str, List[Any]] = {}  # mark -> [key, earliest start, pids, CPU, I/O]
         for line in out.splitlines():
             fields = SCAN_LINE.fullmatch(line.strip())
             if not fields:
@@ -236,23 +243,30 @@ class Observer:
             mark = MARK.fullmatch(fields.group(2))
             if not mark:  # not a mark the runner makes: not a run
                 continue
+            pid, start, cpu, io = (int(fields.group(i)) for i in (1, 3, 4, 5))
             key = (mark.group(1), mark.group(2), int(mark.group(3)), mark.group(4))
-            runs[key] = min(runs.get(key, int(fields.group(3))), int(fields.group(3)))
-        return [key + (start,) for key, start in sorted(runs.items())]
+            seen = runs.setdefault(fields.group(2), [key, start, set(), 0, 0])
+            seen[1], seen[3], seen[4] = min(seen[1], start), seen[3] + cpu, seen[4] + io
+            seen[2].add(pid)
+        found = [key + (start, (mark, frozenset(pids), cpu, io))
+                 for mark, (key, start, pids, cpu, io) in runs.items()]
+        return sorted(found, key=lambda run: run[:5])
 
     def runs(self) -> List[Dict[str, Any]]:
-        now, found = self.now(), []
-        for owner, name, number, stage, start in self.scan():
-            last = start
-            if stage == "agent":  # the hook appends to the audit on every tool use
-                audit = os.path.join(self.workdir, "wt", "%s__%s" % (owner, name), "issue-%d.audit.jsonl" % number)
-                try:
-                    last = int(os.lstat(audit).st_mtime)
-                except OSError:
-                    pass
+        """`last_activity_at` is when the run last moved (#621): the observation at which its processes' summed CPU
+        time or I/O, or the set of its processes, changed; the first observation of a run counts as a move (not
+        its start, so a restart of the API never reads a long run as stuck). Kept in memory only (ADR-0007 D2);
+        the tracking of a run whose mark is gone is dropped."""
+        now, found, moved = self.now(), [], {}
+        for owner, name, number, stage, start, (mark, pids, cpu, io) in self.scan():
+            seen = (pids, cpu, io)
+            before = self.moved.get(mark)
+            last = before[1] if before is not None and before[0] == seen else now
+            moved[mark] = (seen, last)
             found.append({"repo": "%s/%s" % (owner, name), "issue": number, "stage": stage,
                           "started_at": iso(start), "last_activity_at": iso(last),
                           "suspected_stuck": now - last > STUCK_SECONDS[stage]})
+        self.moved = moved
         return found
 
     def slots_used(self, count: int) -> int:

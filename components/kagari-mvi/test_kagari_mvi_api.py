@@ -149,6 +149,21 @@ class MethodTest(ApiBase):
         self.assertEqual(self.get(server, "/v1/status")[0], 200)
 
 
+def line(pid, issue, stage, start, cpu=0, io=0, token=TOKEN):
+    return "%d own-a__repo_611:%d:%s:%s %d %d %d\n" % (pid, issue, stage, token, start, cpu, io)
+
+
+WORKER = """import os, sys, time
+with open(sys.argv[1], "rb") as handle:
+    handle.read()
+end = time.process_time() + 0.3
+while time.process_time() < end:
+    pass
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
 class RunTest(ApiBase):
     def test_a_real_process_with_a_mark_gives_repo_issue_stage_and_start(self):  # AC2
         before = int(time.time())
@@ -161,47 +176,146 @@ class RunTest(ApiBase):
         started = api.iso(before)
         self.assertLessEqual(abs(int(time.mktime(time.strptime(runs[0]["started_at"], "%Y-%m-%dT%H:%M:%SZ")))
                                  - int(time.mktime(time.strptime(started, "%Y-%m-%dT%H:%M:%SZ")))), 3)
-        self.assertEqual(runs[0]["last_activity_at"], runs[0]["started_at"])  # test: the start
+        self.assertEqual(runs[0]["last_activity_at"], api.iso(self.now))  # first seen: the observation time
         self.assertFalse(runs[0]["suspected_stuck"])
         self.assertEqual(self.run.calls[-1], ["sh", "-c", api.SCAN_SCRIPT])  # no mark passed as an argument
         proc.kill()
 
-    def test_agent_activity_is_the_audit_time_and_stuck_past_the_threshold(self):  # AC3
-        self.sleeper("own-a__repo_611:8:agent:" + TOKEN)
-        time.sleep(0.3)
-        path = self.audit(8, api.STUCK_AGENT_SECONDS + 60)
-        run = self.mine(self.observer.status())[0]
-        self.assertEqual(run["last_activity_at"], api.iso(os.stat(path).st_mtime))
-        self.assertTrue(run["suspected_stuck"])
-        self.audit(8, api.STUCK_AGENT_SECONDS - 60)  # the hook wrote a minute ago
-        self.expire()
-        self.assertFalse(self.mine(self.observer.status())[0]["suspected_stuck"])
+    def test_the_scan_reports_cpu_time_and_io_of_a_real_process(self):  # #621 AC1
+        mark = "own-a__repo_611:8:agent:" + TOKEN
+        proc = subprocess.Popen([sys.executable, "-c", WORKER, __file__], stdout=subprocess.PIPE,
+                                env=dict(os.environ, KAGARI_RUN=mark))
+        self.addCleanup(lambda: (proc.kill(), proc.wait(), proc.stdout.close()))
+        self.assertEqual(proc.stdout.readline(), b"ready\n")
+        out = subprocess_runner(["sh", "-c", api.SCAN_SCRIPT])
+        rows = [row.split() for row in out.splitlines() if row.split()[0] == str(proc.pid)]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], mark)
+        self.assertGreater(int(rows[0][3]), 0)  # utime+stime: 0.3 s of CPU is many jiffies
+        self.assertGreater(int(rows[0][4]), os.path.getsize(__file__))  # rchar+wchar: it read this file
+        self.assertRegex(out, r"\A(?:%s\n)*\Z" % api.SCAN_LINE.pattern)
 
-    def test_no_process_no_run_even_with_an_audit_file(self):  # AC3
+    def test_an_unreadable_cpu_or_io_value_is_0_and_the_line_stays(self):  # #621 AC1
+        fake = os.path.join(self.tmp, "proc")
+        os.makedirs(os.path.join(fake, "41"))
+        os.makedirs(os.path.join(fake, "42"))
+        self.write(os.path.join(fake, "stat"), "cpu 1 2 3\nbtime 1000\n")
+        rest = " ".join(["S"] + ["1"] * 10 + ["7", "5"] + ["0"] * 6 + ["500", "0"])  # utime 7, stime 5, start 500
+        for pid in ("41", "42"):
+            self.write(os.path.join(fake, pid, "environ"), "A=1\0KAGARI_RUN=own-a__repo_611:%s:agent:ab\0" % pid)
+        self.write(os.path.join(fake, "41", "stat"), "41 (a b) " + rest + "\n")  # no io file: I/O is 0
+        self.write(os.path.join(fake, "42", "stat"), "42 (c) " + rest.replace(" 7 5 ", " x  ") + "\n")
+        self.write(os.path.join(fake, "42", "io"), "rchar: 300\nwchar: 45\nsyscr: 9\n")
+        out = subprocess_runner(["sh", "-c", api.SCAN_SCRIPT.replace("/proc", fake)])
+        tck = int(subprocess_runner(["getconf", "CLK_TCK"]))
+        self.assertEqual(sorted(out.splitlines()),
+                         ["41 own-a__repo_611:41:agent:ab %d 12 0" % (1000 + 500 // tck),
+                          "42 own-a__repo_611:42:agent:ab %d 0 345" % (1000 + 500 // tck)])
+
+    def test_no_process_no_run(self):  # AC3
         proc = self.sleeper("own-a__repo_611:9:agent:" + TOKEN)
         time.sleep(0.3)
-        self.audit(9, api.STUCK_AGENT_SECONDS + 60)
         self.assertEqual(len(self.mine(self.observer.status())), 1)
         proc.kill()
         proc.wait()
         self.expire()
         doc = self.observer.status()
-        self.assertEqual(doc["observation"]["status"], "ok")
+        self.assertEqual(doc["observation"], {"status": "ok", "error_code": None})
         self.assertEqual(self.mine(doc), [])
 
-    def test_thresholds_per_stage_from_the_start(self):  # AC3
-        start = int(self.now)
-        lines = "".join("%d own-a__repo_611:%d:%s:%s %d\n" % (100 + i, i, stage, TOKEN, start - age)
-                        for i, (stage, age) in enumerate([("test", api.TEST_TIMEOUT + 1), ("test", 60),
-                                                          ("review", api.STUCK_REVIEW_SECONDS + 1), ("review", 60),
-                                                          ("agent", api.STUCK_AGENT_SECONDS + 1)], start=1))
-        lines += "106 own-a__repo_611:1:test:%s %d\n" % (TOKEN, start - 5)  # a child: the earliest start wins
-        lines += "107 something-else 5\n"  # not a runner mark: not a run
-        runs = self.make_observer(FakeRun(scan=lines)).status()["runs"]
-        self.assertEqual([(r["issue"], r["stage"], r["suspected_stuck"]) for r in runs],
-                         [(1, "test", True), (2, "test", False), (3, "review", True), (4, "review", False),
-                          (5, "agent", True)])  # no audit file: the start
+
+class ActivityTest(ApiBase):  # #621: last_activity_at from changes of CPU time, I/O and the process set
+    def setUp(self):
+        super().setUp()
+        self.start = int(self.now) - 3 * 3600  # a long run: started three hours ago
+        self.run = FakeRun(scan="")
+        self.observer = self.make_observer(self.run)
+
+    def look(self, scan, later=0):
+        self.now += later
+        self.expire()
+        self.run.scan = scan
+        doc = self.observer.status()
+        self.assertEqual(doc["observation"]["status"], "ok")
+        return doc["runs"]
+
+    def test_first_seen_is_the_observation_time_not_the_start(self):  # AC4
+        runs = self.look(line(10, 1, "agent", self.start, 50, 900) + line(11, 2, "test", self.start) +
+                         line(12, 3, "review", self.start))
+        self.assertEqual([(r["started_at"], r["last_activity_at"], r["suspected_stuck"]) for r in runs],
+                         [(api.iso(self.start), api.iso(self.now), False)] * 3)
+
+    def test_a_change_of_cpu_or_io_moves_last_activity_to_that_observation(self):  # AC2
+        first = self.now
+        self.look(line(10, 1, "agent", self.start, 50, 900) + line(11, 1, "agent", self.start, 5, 10))
+        for cpu, io in ((51, 900), (51, 901)):  # CPU grew, then I/O grew (summed over the run's processes)
+            run = self.look(line(10, 1, "agent", self.start, cpu, io) + line(11, 1, "agent", self.start, 5, 10),
+                            later=600)[0]
+            self.assertEqual(run["last_activity_at"], api.iso(self.now))
+            self.assertGreater(self.now, first)
+            self.assertFalse(run["suspected_stuck"])
+
+    def test_without_change_last_activity_stays_and_turns_stuck_past_the_threshold(self):  # AC3
+        for stage, limit in (("agent", api.STUCK_AGENT_SECONDS), ("test", api.STUCK_TEST_SECONDS),
+                             ("review", api.STUCK_REVIEW_SECONDS)):
+            with self.subTest(stage=stage):
+                self.observer = self.make_observer(self.run)
+                seen = self.now
+                scan = line(10, 1, stage, self.start, 50, 900)
+                self.look(scan)
+                run = self.look(scan, later=limit)[0]  # exactly the threshold: not yet
+                self.assertEqual((run["last_activity_at"], run["suspected_stuck"]), (api.iso(seen), False))
+                run = self.look(scan, later=1)[0]
+                self.assertEqual((run["last_activity_at"], run["suspected_stuck"]), (api.iso(seen), True))
+                run = self.look(line(10, 1, stage, self.start, 50, 901), later=1)[0]  # it moved again
+                self.assertEqual((run["last_activity_at"], run["suspected_stuck"]), (api.iso(self.now), False))
         self.assertEqual(api.STUCK_TEST_SECONDS, api.TEST_TIMEOUT)
+
+    def test_a_change_of_the_process_set_counts_as_a_move(self):  # AC5
+        a, b = line(10, 1, "agent", self.start, 50, 900), line(11, 1, "agent", self.start, 0, 0)
+        self.look(a + b)
+        for scan in (a, a + b, b.replace("11 ", "12 ", 1) + a):  # ended; started; another with the same sums
+            run = self.look(scan, later=api.STUCK_AGENT_SECONDS + 60)[0]
+            self.assertEqual((run["last_activity_at"], run["suspected_stuck"]), (api.iso(self.now), False))
+        run = self.look(a + line(12, 1, "agent", self.start, 0, 0), later=api.STUCK_AGENT_SECONDS + 60)[0]
+        self.assertTrue(run["suspected_stuck"])  # the same set and sums: no move
+
+    def test_the_tracking_of_an_ended_run_is_dropped(self):  # AC6
+        keep, gone = line(10, 1, "agent", self.start, 5, 5), line(20, 2, "agent", self.start, 5, 5, token="beef")
+        first = self.now
+        self.look(keep + gone)
+        self.assertEqual(len(self.observer.moved), 2)
+        self.look(keep, later=60)
+        self.assertEqual(list(self.observer.moved), ["own-a__repo_611:1:agent:" + TOKEN])
+        run = self.look(keep + gone, later=api.STUCK_AGENT_SECONDS + 60)  # the same mark again: seen anew
+        self.assertEqual([(r["issue"], r["last_activity_at"], r["suspected_stuck"]) for r in run],
+                         [(1, api.iso(first), True), (2, api.iso(self.now), False)])
+        self.look("", later=1)
+        self.assertEqual(self.observer.moved, {})
+
+    def test_a_failed_scan_keeps_the_tracking(self):  # AC6: an error is not "the run ended"
+        scan = line(10, 1, "agent", self.start, 5, 5)
+        self.look(scan)
+        self.run.fail = True
+        self.expire()
+        self.assertEqual(self.observer.status()["observation"]["status"], "error")
+        self.run.fail = False
+        run = self.look(scan, later=api.STUCK_AGENT_SECONDS + 60)[0]
+        self.assertTrue(run["suspected_stuck"])
+
+    def test_the_audit_file_has_no_effect(self):  # AC7
+        scan = line(10, 8, "agent", self.start, 5, 5)
+        results = []
+        for audit in (None, 1, api.STUCK_AGENT_SECONDS + 600):  # no file, just written, written long ago
+            self.observer = self.make_observer(self.run)
+            if audit is not None:
+                self.audit(8, audit)
+            first = self.look(scan)
+            then = self.look(scan, later=api.STUCK_AGENT_SECONDS + 1)
+            results.append([(r["last_activity_at"], r["suspected_stuck"]) for r in first + then])
+            self.now -= api.STUCK_AGENT_SECONDS + 1
+        self.assertEqual(results, [results[0]] * 3)
+        self.assertEqual(results[0], [(api.iso(self.now), False), (api.iso(self.now), True)])
 
 
 class ObservationErrorTest(ApiBase):
@@ -217,7 +331,7 @@ class ObservationErrorTest(ApiBase):
         self.assertEqual((ok["runs"], ok["observation"]["status"]), ([], "ok"))
 
     def test_malformed_scan_output_is_an_error(self):  # AC4
-        doc = self.make_observer(FakeRun(scan="12 own-a__repo_611:1:agent:ab\ngarbage line here x\n")).status()
+        doc = self.make_observer(FakeRun(scan="12 own-a__repo_611:1:agent:ab 5 0 0\ngarbage line here x 1\n")).status()
         self.assertEqual(doc["observation"], {"status": "error", "error_code": "invalid_scan_output"})
         self.assertIsNone(doc["runs"])
 
@@ -261,7 +375,7 @@ class AllowListTest(ApiBase):
                                "path": self.tmp + "/srv/kagari/wt", "env": {"GH_TOKEN": secret[0]}}],
                       observation={"status": "ok", "error_code": None, "session_id": TOKEN})
         self.audit(3, 10)
-        scan = "55 own-a__repo_611:3:agent:%s %d\n" % (TOKEN, int(self.now) - 30)
+        scan = line(55, 3, "agent", int(self.now) - 30, 7, 9) + line(56, 3, "agent", int(self.now) - 20, 1, 1)
         server = self.serve(self.make_observer(FakeRun(scan=scan)))
         for path in ("/v1/orientation/own-a__repo_611", "/v1/orientation", "/v1/status", "/healthz"):
             status, headers, body = self.request(server, "GET", path)
@@ -273,6 +387,7 @@ class AllowListTest(ApiBase):
         self.assertEqual(doc["issues"], [{"number": 1, "state": "blocked", "blocked_kind": None}])
         status = self.get(server, "/v1/status")[1]
         self.assertEqual(set(status), {"schema", "produced_at", "service", "timer", "slots", "runs", "observation"})
+        self.assertEqual(len(status["runs"]), 1)  # two processes, one run
         self.assertEqual(set(status["runs"][0]), {"repo", "issue", "stage", "started_at", "last_activity_at",
                                                   "suspected_stuck"})
         self.assertEqual(status["service"], {"state": "active", "since": "2026-12-07 10:00:00 UTC"})
@@ -400,7 +515,7 @@ class CacheTest(ApiBase):  # #618
         self.mono += api.STATUS_CACHE_SECONDS - 0.01
         observer.status()
         self.assertEqual(len(scans(run)), 1)
-        run.scan = "55 own-a__repo_611:3:test:%s %d\n" % (TOKEN, int(self.now) - 30)
+        run.scan = line(55, 3, "test", int(self.now) - 30)
         self.mono += 0.02
         doc = observer.status()
         self.assertEqual(len(scans(run)), 2)
@@ -586,6 +701,7 @@ class ReadmeTest(unittest.TestCase):
                      api.CONFIG, api.DEFAULT_BIND, "--api-bind", "405", "/healthz", "/v1/status", "/v1/orientation",
                      api.STATUS_SCHEMA, "MAX_RESPONSE_BYTES", "suspected_stuck", "STUCK_AGENT_SECONDS", "20 分",
                      "STUCK_REVIEW_SECONDS", "10 分", "TEST_TIMEOUT", ".audit.jsonl", "KAGARI_RUN",
+                     "utime", "stime", "rchar", "wchar", "初めて観測", "ファイルには書きません", "追跡は捨てます",
                      "STATUS_CACHE_SECONDS", "3 秒", "CONNECTION_TIMEOUT_SECONDS", "10 秒", "NextElapseUSecMonotonic",
                      "`YYYY-MM-DDTHH:MM:SSZ`", "スロットの確認の限界", "一瞬", "no free slot", "次の周期に再試行",
                      "害はありません") + api.ERRORS:
