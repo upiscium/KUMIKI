@@ -53,9 +53,18 @@ MAX_DIFF_CHARS = 200_000
 AGENT_TIMEOUT = 3600
 TEST_TIMEOUT = 1800
 AGENT_SCRIPT = 'cd "$1" && umask 002 && shift && exec "$@"'
-# Tests: no login shell (agent-written ~/.profile is ignored) and a throwaway HOME.
-TEST_SCRIPT = ('cd "$1" && umask 002 && HOME=$(mktemp -d) && export HOME && '
-               'exec timeout -k %d "$3" sh -c "$2" 2>&1' % consts.KILL_GRACE_SECONDS)  # $2 command, $3 seconds
+# Tests: no login shell (agent-written ~/.profile is ignored) and a throwaway HOME. No `exec` (#626): this shell
+# waits for the test, deletes that HOME (only the `mktemp -d` result) and ends as `timeout` did: the same exit code,
+# or the same signal (1-15) that ended the test. It keeps KAGARI_RUN, so a kill by the mark still finds it (#584);
+# that KILL skips the deletion. Its own stderr is /dev/null, so dash's `Killed` stays out of the output.
+# $2 command, $3 seconds. A test that exits 129-143 by itself looks like that signal here (sh cannot tell).
+TEST_SCRIPT = r'''cd "$1" && umask 002 && h=$(mktemp -d) || exit
+gone() { chmod -R u+rwx -- "$h" 2>/dev/null; rm -rf -- "$h"; }
+trap gone EXIT; trap 'exit 143' TERM; exec 2>/dev/null
+(export HOME="$h" && exec timeout -k %d "$3" sh -c "$2") 2>&1
+s=$?; gone; trap - EXIT TERM
+if [ "$s" -gt 128 ] && [ "$s" -le 143 ]; then ulimit -c 0 2>/dev/null; kill -$((s - 128)) $$; fi
+exit "$s"''' % consts.KILL_GRACE_SECONDS
 AGENT_RULES = """You implement exactly one GitHub Issue for the KAGARI MVI worker.
 - Implement only what the Issue asks. Edit files in the current directory only.
 - You may run shell commands (build, lint, tests). Do not commit: the host commits
