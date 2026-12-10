@@ -1,0 +1,79 @@
+# ADR-0015: KUMIKI を KAGARI MVI に一本化し、Templates 系と旧 AgentCore のサポートを終える
+
+- **Status:** Proposed（2026-12-10。PR の merge による User の承認で Accepted にする）
+- **Human decision:** 2026-12-10 に User が次の方針を決めた：Templates 系（GitHub の Template Repository・`templates/`・Nix の雛形）と旧 AgentCore のサポートを、すべて終える。`.automation`・`.opencode` が残るリポジトリからは、削除する（移行しない）。過去の GA は、サポート終了を明記して残す。Source Guard の再固定のレビューは、OpenCode 経由のローカル LLM か、サブエージェントによる確認で代える。MUSUBI は、別リポジトリのままにする。
+- **Issue:** #628（Epic）
+- **Related:** ADR-0002（着脱可能な KAGARI。K3）、ADR-0006（D7：v3 の廃止手順）、ADR-0007、ADR-0012（ホスト単位の導入）、ADR-0013、ADR-0014、`docs/source-collaboration.md`、`docs/github-template-distribution.md`、#435
+- **Amends:** ADR-0006 D7 の 2〜5（4 件の移行と、その完了後の v3 の削除）を、D4 のとおり、まとめて置き換える（移行せず、削除する）。D7 の 1（v3 の保守凍結）は、D1 の「サポートを終える」に置き換わる。
+
+## Context
+
+- KAGARI MVI（ADR-0007 以降）は、言語にもリポジトリにも依存しない。テストコマンドは Issue に書かれたものを実行し、導入しても対象のリポジトリに何も置かない（ADR-0012、ADR-0002 K3）。雛形を持つ理由は、KAGARI の側には無い。
+- 旧 AgentCore（v3・v4、Metadata v2、loopback、v0.1.0 の GA 候補の Nix など）は、KAGARI MVI とは別の系統で、KUMIKI の追跡対象 約 1,020 ファイルの大半を占める（`templates/` 407、`components/` 209〔KAGARI MVI 62、`adapters` 76、`agent-core` 55、`agent-core-v4` 16〕、`tests/` 162〔`test_*.py` は 152、直下の .py は約 78,000 行〕、`tools/` 91〔約 44,000 行〕。2026-12-10 の調査）。
+- GitHub の Template Repository 5 件は、KUMIKI から生成される配布物で、正本ではない（`docs/github-template-distribution.md`）。2026-12-07 に、HIBIKI が `Template-Agent-Python` から生成された。今後は、この運用をしない。
+- **公開に使う Source Guard（`templates-source`）は、`tools/render_templates.py` を、固定の store path に内包し、Guard の `commit` のたびに「テンプレートの整合（parity）検査」を実行する**（`tools/source_collaboration.py` の `parity()`〔690〜699 行〕を `commit()`〔713 行〕が呼ぶ）。固定された Guard の変更には、独立したレビューと、新しい承認済みのリビジョンと、新しい store path の固定が要る（`docs/source-collaboration.md`）。このため、`templates/` を先に消すと、Guard が `template parity check failed` で止まり、何も公開できなくなる。
+- Guard の再固定に絡むものは、`parity()` のほかにも、次がある：`flake.nix` の `cp ${./tools/render_templates.py}`（37 行。Guard のパッケージのビルドに必須）と `templates` の出力（68〜101 行。`nix flake check` が評価する）、Guard の `SOURCE_AUTHORITY`（`just/template.just`・`tools/render_templates.py` を列挙）、`Justfile` の `mod template`・`mod agent-core`（消すファイルを参照したままだと、`just` 全体が読めなくなる）。これらは、Guard の審査の対象（review-sensitive）で、段階ごとに変えると、そのたびに再固定が要る。
+- CI の `.github/workflows/template-ci.yml` は、テンプレートだけの CI ではない。`python-contracts`（8 分割）・`contract-support`・必須の集約ジョブ `contracts` を含み、`contracts` は `generated-template-smoke` に依存する（`needs`、`SMOKE_RESULT`）。`contract-support` は `render_templates.py check` と、旧 AgentCore の `test_source_bootstrap_upgrade_bridge` も走らせる。`tools/ci_contract_runner.py` は `tests/` だけを対象にし、旧 AgentCore のテストを前提にした一覧（`KNOWN_CI_SKIP_IDS` など）を持つ。`tools/kagari_v010_ci_packages.py` と `nix/kagari-v010-*.nix` が、CI の各分割に組み込まれている。
+- **KAGARI MVI のテスト（`components/kagari-mvi/test_*.py`）は、現在、どの CI でも走っていない。** KAGARI MVI は旧 AgentCore を import していない（2026-12-10 の調査）ので、旧 AgentCore の削除で MVI が壊れることはないが、旧テストを消すと、CI にほとんど何も残らない。
+- `.automation`・`.opencode`（旧 AgentCore の生成物）が、`blog-upiscium-dev`・`KASANE`・`HIBIKI` に残っている。RITSU・MUSUBI・Terreate には無い。
+
+## Decision
+
+### D1 — サポートを終えるもの
+次の 3 つの、すべてのサポートを終える。
+- (a) GitHub の Template Repository 5 件：`Template-Agent-Python`・`-Rust`・`-Nix`・`-Cpp-CMake`・`-TypeScript-Node`。
+- (b) KUMIKI の `templates/` と Nix の雛形（`nix flake init -t github:upiscium/KUMIKI#…`）、`distribution/`、公開のワークフロー、テンプレートの CI。
+- (c) 旧 AgentCore：`components/agent-core*`、関連の `tools/`・`tests/`・`nix/`・`just/`。
+- 新規リポジトリを雛形から作る運用は、今後しない。生成済みのリポジトリ（HIBIKI など）は、コピーなので、影響を受けない。
+
+### D2 — 順序（この順序を守る）
+1. **Source Guard の再固定（先に、1 回で）。** Guard の審査の対象になるものを、**この段階にまとめて**変え、新しい store path で固定し直す（再固定を何度も繰り返さないため）：
+   - `tools/source_collaboration.py`：`parity()` と、`commit()` からの呼び出しを外す。`SOURCE_AUTHORITY` から、`just/template.just` と `tools/render_templates.py` を外す。
+   - `flake.nix`：`cp ${./tools/render_templates.py}` を外す。`templates` の出力（68〜101 行）を外す。
+   - `Justfile`：`mod template`・`mod agent-core` を外す（`just/*.just` のファイル自体は、後の段階で消す）。
+   - この段階では、`templates/` などのファイルは、消さない。**この段階が済むまで、`templates/` に触れない。**
+2. 公開のワークフロー（`publish-template-repositories.yml`）を止め、`Template-Agent-*` 5 件を archive にする。
+3. `templates/`・`distribution/`・`tools/render_templates.py`・`tools/template_distribution.py`・`just/template.just`・関連のテストを削除する。`template-ci.yml` は、**ファイルごとは消さない**：`generated-template-smoke` のジョブと、`contracts` の `needs`・`SMOKE_RESULT` の検査、`contract-support` の `render_templates.py check` を外し、`python-contracts`・`contract-support`・`contracts`（必須の検査）は、残す。`tools/ci_contract_runner.py` の一覧を、削除するテストに合わせて直す。
+4. **旧 AgentCore を消す前に、KAGARI MVI のテストを CI で走らせる**（`components/kagari-mvi/test_*.py`）。そのうえで、旧 AgentCore を、残すものと消すものに仕分けて、複数の PR で削除する（D3）。`tools/kagari_v010_ci_packages.py` と `nix/kagari-v010-*.nix` は、CI の各分割に組み込まれているので、同じ PR で、CI の側も直す。
+5. `.automation`・`.opencode` を、各リポジトリから削除する（D4）。
+6. 前提が変わった Issue・文書を整理し、過去のリリースに、サポート終了を明記する（D5）。
+- 各段階は、別の Issue にし、承認ラベルを付けてから進める。Epic は #628。
+
+### D3 — 残すもの
+- `components/kagari-mvi/`（KAGARI MVI の runner・API・テスト）、`docs/adr/`、`just/mvi.just`。
+- Source Guard とその周辺（`tools/source_collaboration.py`・`source_publication_launcher.sh`・`source_authority_locator.py`、`docs/source-collaboration.md`）。D2-1 で、整合検査だけを外す。
+- CI の契約テストの基盤（`tools/ci_contract_runner.py`、`template-ci.yml` の必須の検査 `contracts`）。ただし、`ci_contract_runner.py` は旧 AgentCore のテストを前提にした一覧を持つので、残すテストと、外すテストに合わせて、一覧を直す（段階 3・4）。
+- `components/adapters/`（76 ファイル）は、旧 AgentCore と KAGARI MVI のどちらでもない。扱いは、段階 4 の仕分け表で決める（既定は、旧 AgentCore の一部として扱い、依存が見つかれば残す）。
+- 段階 4 の最初の Issue で、ファイル単位の仕分け表（残す・消す・判断が要る）を作り、User が確認してから、削除に進む。仕分けの途中で、依存が見つかったものは、消さずに残し、表に理由を書く。
+
+### D4 — `.automation`・`.opencode` が残るリポジトリ
+- `blog-upiscium-dev`・`KASANE`・`HIBIKI` の `.automation`・`.opencode` は、**移行せず、各リポジトリから削除する**。リポジトリごとに、そのリポジトリの Issue と PR で行う（承認は、リポジトリごとに User）。
+- これにより、ADR-0006 D7 の 2〜5（移行対象 4 件〔RITSU・MUSUBI・Terreate・blog-upiscium-dev〕の移行と、完了後の v3 の削除）は、まとめて置き換わる：v3 は、移行を待たずに削除する。RITSU・MUSUBI・Terreate には、すでに `.automation` が無い。KASANE は、D7 でも移行の対象外（停止中）だった。HIBIKI は、D7 の対象外。D7 の 1（保守凍結）は、D1 の「サポートを終える」に置き換わる。
+- ADR-0006 の Status の行に、この置き換えを追記する（この PR で行う）。
+- HIBIKI は RITSU 専用の自律システムで、KAGARI・MUSUBI とは関係が無い。
+
+### D5 — 過去のリリース
+- v0.1.0（GA）・v0.2.0 などの、過去のタグと Release は、削除せず、残す。
+- 各 Release の説明と、README に、**サポートを終えたこと**（旧 AgentCore・Templates 系）を明記する。タグと Release の操作は、ADR-0001 に従って User が行う。
+- `docs/adr/README.md` の方針（過去の ADR は、各時点の判断の歴史的記録として保持する）は、変えない。
+
+### D6 — Source Guard の再固定のレビュー
+- `docs/source-collaboration.md` は、固定された Guard の変更に、独立したレビューを求める。2026-12-10 の User の判断で、この独立レビューは、**OpenCode 経由のローカル LLM、またはサブエージェントによる確認**で代える。
+- 確認の内容と結果は、段階 1 の PR に記録する。確認は、差分だけを渡して行い、実装した側の結論は渡さない。
+- 新しい store path の固定と、`merge` は、User が行う。この判断は、Guard の権限を弱めるものではなく、レビューの手段を決めるもの（検査の項目を減らす変更は、D2-1 の `parity` の削除だけ）。
+
+### D7 — 関連する Issue・文書
+- #435（OpenCode の対応を終える）：保留の条件「RITSU・blog の移行後」が、D4 で変わる。段階 6 で、扱いを決める。
+- `docs/github-template-distribution.md`・`docs/kumiki-kagari-identity.md`・`docs/source-collaboration.md`・`docs/source-authority-locator.md`・`docs/kumiki-source-authority-cutover.md`・README の記述は、段階 6 で、整理する。
+
+## 判断が必要な点（未決）
+- 段階 1 で、Guard のコマンド名 `templates-source` を、そのままにするか、改めるか（名前を変えると、`CLAUDE.local.md`・`docs/source-collaboration.md`・実行のパスの更新が要る）。この ADR は、**そのままにする**ことを既定とする。
+- 段階 3 の CI の整理で、必須の検査 `contracts` の名前やブランチ保護の設定が変わるか（設定の変更は User の操作）。
+- 段階 4 の仕分けで、依存のため、消せない旧 AgentCore の部品が見つかった場合の扱い（その部品の、最小の保持か、依存を先に外すか）。
+- 旧 AgentCore を使う外部の利用者の有無（2026-12-10 時点で、この Epic は、User の他のリポジトリ以外の利用者を、確認していない）。
+
+## Consequences
+- `docs/adr/README.md` に、この ADR の行を足す。
+- Template Repository 5 件は、archive にする（段階 2）。生成済みのリポジトリの履歴は、変わらない。
+- KUMIKI の追跡対象は、大幅に減る（見込み：KAGARI MVI と Source Guard、CI の基盤、ADR・docs が中心）。
+- 新規リポジトリを開発環境つきで作るための雛形は、KUMIKI からは提供しない。
