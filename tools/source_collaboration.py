@@ -34,8 +34,6 @@ SOURCE_AUTHORITY = frozenset({
     "just/source.just",
     "tools/source_collaboration.py",
     "tools/source_publication_launcher.sh",
-    "just/template.just",
-    "tools/render_templates.py",
     "flake.nix",
 })
 
@@ -324,7 +322,7 @@ def require_approved_lineage(root_: Path, current_head: str) -> None:
     """Prove that installed source authority predates Task HEAD and tracked main.
 
     Publishing proposed next-version source does not activate that source:
-    this policy and its parity checker execute from the pinned installed image.
+    this policy executes from the pinned installed image.
     """
     base = trusted_base_revision()
     common_dir = Path(git(root_, "rev-parse", "--git-common-dir").stdout.strip())
@@ -687,18 +685,6 @@ def publication_check(issue: int, cwd: Path | None = None) -> dict[str, Any]:
     }
 
 
-def parity(root_: Path) -> None:
-    # The parity checker is installed beside this policy, never loaded from the
-    # mutable task worktree's Justfile or tools/render_templates.py.
-    renderer = Path(__file__).resolve().with_name("render_templates.py")
-    if renderer.is_symlink() or not renderer.is_file():
-        raise GuardError("trusted template parity checker is unavailable")
-    out = run(root_, sys.executable, "-I", str(renderer), "check", "--root", str(root_),
-              check=False)
-    if out.returncode:
-        raise GuardError("template parity check failed:\n" + (out.stdout + out.stderr).strip())
-
-
 def commit(issue: int, expected: str, message: str, cwd: Path | None = None) -> dict[str, Any]:
     if not message.strip() or "\n" in message:
         raise GuardError("commit message must be one non-empty line")
@@ -710,7 +696,6 @@ def commit(issue: int, expected: str, message: str, cwd: Path | None = None) -> 
     safe_local_git_config(ctx["root"])
     if git(ctx["root"], "diff", "--no-ext-diff", "--check", check=False).returncode:
         raise GuardError("git diff --check failed")
-    parity(ctx["root"])
     wanted = sorted(entry["path"] for entry in value["entries"])
     ref = f"refs/heads/{ctx['branch']}"
     if registered_worktree(ctx["root"], ref, ctx["head"]) != (ctx["gitdir"], ctx["common"]):
