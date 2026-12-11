@@ -1,6 +1,6 @@
 # ADR-0015: KUMIKI を KAGARI MVI に一本化し、Templates 系と旧 AgentCore のサポートを終える
 
-- **Status:** Proposed（2026-12-10。PR の merge による User の承認で Accepted にする）
+- **Status:** Accepted（2026-12-10。PR #629 の merge による User の承認。同日、未決の 4 項目を User が決めた〔下の「決定した点」〕。D2 の段階 1 の範囲を、実測に基づいて狭めた〔同日、#630〕）
 - **Human decision:** 2026-12-10 に User が次の方針を決めた：Templates 系（GitHub の Template Repository・`templates/`・Nix の雛形）と旧 AgentCore のサポートを、すべて終える。`.automation`・`.opencode` が残るリポジトリからは、削除する（移行しない）。過去の GA は、サポート終了を明記して残す。Source Guard の再固定のレビューは、OpenCode 経由のローカル LLM か、サブエージェントによる確認で代える。MUSUBI は、別リポジトリのままにする。
 - **Issue:** #628（Epic）
 - **Related:** ADR-0002（着脱可能な KAGARI。K3）、ADR-0006（D7：v3 の廃止手順）、ADR-0007、ADR-0012（ホスト単位の導入）、ADR-0013、ADR-0014、`docs/source-collaboration.md`、`docs/github-template-distribution.md`、#435
@@ -27,13 +27,13 @@
 - 新規リポジトリを雛形から作る運用は、今後しない。生成済みのリポジトリ（HIBIKI など）は、コピーなので、影響を受けない。
 
 ### D2 — 順序（この順序を守る）
-1. **Source Guard の再固定（先に、1 回で）。** Guard の審査の対象になるものを、**この段階にまとめて**変え、新しい store path で固定し直す（再固定を何度も繰り返さないため）：
+1. **Source Guard の再固定（先に、1 回で）。** Guard の **store path を変える変更だけ**を、この段階にまとめ、新しい store path で固定し直す（再固定を何度も繰り返さないため。#630）：
    - `tools/source_collaboration.py`：`parity()` と、`commit()` からの呼び出しを外す。`SOURCE_AUTHORITY` から、`just/template.just` と `tools/render_templates.py` を外す。
-   - `flake.nix`：`cp ${./tools/render_templates.py}` を外す。`templates` の出力（68〜101 行）を外す。
-   - `Justfile`：`mod template`・`mod agent-core` を外す（`just/*.just` のファイル自体は、後の段階で消す）。
+   - `flake.nix`：Guard のパッケージの `cp ${./tools/render_templates.py}` を外す。
+   - **`templates` の flake の出力と、`Justfile` の `mod template`・`mod agent-core` は、この段階では変えない**（2026-12-10 に、`nix eval` の `drvPath` で、これらを変えても Guard の store path が変わらないことを確かめた。CI のスモークテストなどが、まだ使うので、段階 3 で、同時に外す。`flake.nix`・`Justfile` は、審査の対象のパスなので、そのときも、独立した確認は行う）。
    - この段階では、`templates/` などのファイルは、消さない。**この段階が済むまで、`templates/` に触れない。**
 2. 公開のワークフロー（`publish-template-repositories.yml`）を止め、`Template-Agent-*` 5 件を archive にする。
-3. `templates/`・`distribution/`・`tools/render_templates.py`・`tools/template_distribution.py`・`just/template.just`・関連のテストを削除する。`template-ci.yml` は、**ファイルごとは消さない**：`generated-template-smoke` のジョブと、`contracts` の `needs`・`SMOKE_RESULT` の検査、`contract-support` の `render_templates.py check` を外し、`python-contracts`・`contract-support`・`contracts`（必須の検査）は、残す。`tools/ci_contract_runner.py` の一覧を、削除するテストに合わせて直す。
+3. `flake.nix` の `templates` の出力と、`Justfile` の `mod template`・`mod agent-core` を外す。`templates/`・`distribution/`・`tools/render_templates.py`・`tools/template_distribution.py`・`just/template.just`・関連のテストを削除する。`template-ci.yml` は、**ファイルごとは消さない**：`generated-template-smoke` のジョブと、`contracts` の `needs`・`SMOKE_RESULT` の検査、`contract-support` の `render_templates.py check` を外し、`python-contracts`・`contract-support`・`contracts`（必須の検査）は、残す。`tools/ci_contract_runner.py` の一覧を、削除するテストに合わせて直す。
 4. **旧 AgentCore を消す前に、KAGARI MVI のテストを CI で走らせる**（`components/kagari-mvi/test_*.py`）。そのうえで、旧 AgentCore を、残すものと消すものに仕分けて、複数の PR で削除する（D3）。`tools/kagari_v010_ci_packages.py` と `nix/kagari-v010-*.nix` は、CI の各分割に組み込まれているので、同じ PR で、CI の側も直す。
 5. `.automation`・`.opencode` を、各リポジトリから削除する（D4）。
 6. 前提が変わった Issue・文書を整理し、過去のリリースに、サポート終了を明記する（D5）。
@@ -66,11 +66,16 @@
 - #435（OpenCode の対応を終える）：保留の条件「RITSU・blog の移行後」が、D4 で変わる。段階 6 で、扱いを決める。
 - `docs/github-template-distribution.md`・`docs/kumiki-kagari-identity.md`・`docs/source-collaboration.md`・`docs/source-authority-locator.md`・`docs/kumiki-source-authority-cutover.md`・README の記述は、段階 6 で、整理する。
 
-## 判断が必要な点（未決）
-- 段階 1 で、Guard のコマンド名 `templates-source` を、そのままにするか、改めるか（名前を変えると、`CLAUDE.local.md`・`docs/source-collaboration.md`・実行のパスの更新が要る）。この ADR は、**そのままにする**ことを既定とする。
-- 段階 3 の CI の整理で、必須の検査 `contracts` の名前やブランチ保護の設定が変わるか（設定の変更は User の操作）。
-- 段階 4 の仕分けで、依存のため、消せない旧 AgentCore の部品が見つかった場合の扱い（その部品の、最小の保持か、依存を先に外すか）。
-- 旧 AgentCore を使う外部の利用者の有無（2026-12-10 時点で、この Epic は、User の他のリポジトリ以外の利用者を、確認していない）。
+## 決定した点（2026-12-10、User）
+未決だった 4 項目を、User が、いずれも**推奨（A）**で決めた。
+1. **Guard のコマンド名：** `templates-source` の名前は、そのままにする。名前を変えると、`CLAUDE.local.md`・`docs/source-collaboration.md`・固定の store path・ロケータの更新が要るため。改名は、必要なら、最後の別の段階で行う。
+2. **必須の検査の名前：** `template-ci.yml` の `contracts` と、ワークフローの名前は、変えない。中身（`generated-template-smoke` など）だけを減らす。ブランチ保護の設定は、変わらない。名前の整理は、旧 AgentCore の削除が終わってから、まとめて行う。
+3. **消せない旧 AgentCore の部品：** 依存が見つかった部品は、最小限だけ残し、仕分け表に理由を書く。依存を先に外す作業は、別の Issue にする。
+4. **外部の利用者：** 旧 AgentCore を使う外部の利用者は、いないものとして進める（公開 Release へのサポート終了の明記は、D5 のとおり行う）。
+
+## 実施の記録
+- Source Guard の再固定（段階 1）の実施は、固定された Guard の変更なので、通常は User が行う。**2026-12-10 の User の判断で、今回に限って、Claude が、PR #631（#630）の merge の後に、新しい store path のビルド・検証・切り替えを実行する**（この許可は、この 1 回だけ。以後の再固定は、そのつど、User が決める）。
+- 独立した確認（D6）：段階 1 の差分は、サブエージェントに、差分だけを渡して確認した（ブロッカーなし）。
 
 ## Consequences
 - `docs/adr/README.md` に、この ADR の行を足す。
