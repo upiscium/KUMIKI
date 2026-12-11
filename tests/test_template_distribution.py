@@ -125,19 +125,9 @@ class TemplateDistributionTest(unittest.TestCase):
             with self.assertRaises(distribution.DistributionError):
                 distribution.materialize(ROOT, "agent-base", destination)
 
-    def test_workflow_only_publishes_verified_current_main(self) -> None:
-        workflow = (ROOT / ".github" / "workflows" / "publish-template-repositories.yml").read_text(encoding="utf-8")
-        self.assertIn('workflows: ["Template CI"]', workflow)
-        self.assertIn("branches: [main]", workflow)
-        self.assertIn("workflow_run.conclusion == 'success'", workflow)
-        self.assertIn("TEMPLATE_PUBLISH_ENABLED", workflow)
-        self.assertIn("github.event.workflow_run.head_sha", workflow)
-        self.assertIn("git ls-remote", workflow)
-        self.assertIn("TEMPLATE_PUBLISH_TOKEN", workflow)
-        self.assertIn("template_distribution.py materialize", workflow)
-        self.assertIn("template_distribution.py check", workflow)
-        self.assertNotIn("workflow_dispatch:", workflow)
-        self.assertNotIn("git push --force", workflow)
+    def test_publish_workflow_is_gone(self) -> None:
+        # ADR-0015 stage 2 (#634): publication to Template-Agent-* ended; the workflow was removed.
+        self.assertFalse((ROOT / ".github" / "workflows" / "publish-template-repositories.yml").exists())
 
     def test_operator_api_exposes_distribution_checks_not_publish(self) -> None:
         justfile = (ROOT / "just" / "template.just").read_text(encoding="utf-8")

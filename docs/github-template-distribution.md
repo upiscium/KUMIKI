@@ -1,5 +1,10 @@
 # GitHub Template Repository distribution
 
+> **Support ended (ADR-0015, 2026-12-11).** Publication to the five `Template-Agent-*` repositories has stopped (the
+> `publish-template-repositories.yml` workflow was removed, #634) and the repositories are archived. Do not create new
+> repositories from them. The sections below describe the former design and are kept as a historical record; they are
+> cleaned up in a later stage of #628.
+
 `upiscium/KUMIKI` is the only source of truth. Published GitHub Template Repositories are generated distribution artifacts and must not be edited directly.
 
 ## Channels
