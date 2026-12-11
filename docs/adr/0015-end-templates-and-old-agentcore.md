@@ -76,6 +76,7 @@
 ## 実施の記録
 - Source Guard の再固定（段階 1）の実施は、固定された Guard の変更なので、通常は User が行う。**2026-12-10 の User の判断で、今回に限って、Claude が、PR #631（#630）の merge の後に、新しい store path のビルド・検証・切り替えを実行する**（この許可は、この 1 回だけ。以後の再固定は、そのつど、User が決める）。
 - 独立した確認（D6）：段階 1 の差分は、サブエージェントに、差分だけを渡して確認した（ブロッカーなし）。
+- 段階 1（#630）の実施（2026-12-11）：PR #631 の merge 後の revision `123ac72084f31430846e177f81e0b99e51e04982` から、`nix build "github:upiscium/KUMIKI/<revision>#source-collaboration"` で、新しい Guard（`/nix/store/18yg1nm0q1888zgsc6mmiz7fjvx1vwk9-templates-source-collaboration`）をビルドした。内包物は `source_collaboration.py` と launcher だけで（`render_templates.py` は無い）、`parity()` は無く、`TRUSTED_SOURCE_BASE` は上の revision。固定の記録（`~/.config/kumiki/source-guard.pin`）は、この revision と store path に切り替えた。切り替え前の pin は、巻き戻し用に `~/.config/kumiki/source-guard.pin.bak-20261211` に控えてある（前の revision `2f6ac6360677d823aff6668afc8e28a3e6954937`、store path `/nix/store/8362hkdkww35cqz3dqjclbjqyvv2lgj6-templates-source-collaboration`）。この記録の PR は、新しい Guard で公開した（`publication-check`・`commit`・`push`・`pr-create` の通りの確認を兼ねる）。
 
 ## Consequences
 - `docs/adr/README.md` に、この ADR の行を足す。
