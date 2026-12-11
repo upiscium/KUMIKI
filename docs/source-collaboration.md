@@ -97,7 +97,6 @@ The commit path also runs:
 
 ```sh
 git diff --check
-<installed parity checker> check --root <task-worktree>
 git diff --cached --check  # against a private index, not the shared Task index
 ```
 
@@ -126,15 +125,14 @@ atomically protect against an uncooperative direct write in between.
 
 The review-sensitive next-version source paths are `Justfile`,
 `just/source.just`, `tools/source_collaboration.py`,
-`tools/source_publication_launcher.sh`, `just/template.just`,
-`tools/render_templates.py`, and `flake.nix`.
+`tools/source_publication_launcher.sh`, and `flake.nix`.
 These are **not** a publication deny-list: the installed executor can commit
 and push their reviewed bytes through the normal guarded Task branch path.
 `publication-check` reports affected entries as `review_sensitive_paths`.
 A review policy may require extra code/security review for such changes, but
 the Guard does not substitute per-file Ask or signatures for that workflow.
-The installed parity checker is packaged beside the installed authority and
-reads the candidate worktree as data; it never executes candidate Just recipes,
+The installed Guard no longer embeds a generated-template parity checker (ADR-0015):
+it reads the candidate worktree as data and never executes candidate Just recipes,
 Python modules, Nix derivations, hooks or Git filters.
 A missing `origin/main` tracking ref, or a tip not descended from the
 installed authority revision, fails closed. Grafts and shallow history are

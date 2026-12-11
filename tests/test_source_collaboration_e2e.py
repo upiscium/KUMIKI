@@ -17,8 +17,6 @@ AUTHORITY_FILES = (
     "just/source.just",
     "tools/source_collaboration.py",
     "tools/source_publication_launcher.sh",
-    "just/template.just",
-    "tools/render_templates.py",
     "flake.nix",
 )
 ISSUE_VIEW = "issue view 215 --repo upiscium/KUMIKI --json number,state,title,url"
@@ -123,7 +121,6 @@ class SourceCollaborationE2ETest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("@TRUSTED_SOURCE_BASE@", source_payload)
-        shutil.copy2(SOURCE_ROOT / "tools" / "render_templates.py", share_dir / "render_templates.py")
 
         fake_gh = self.fake_bin / "gh"
         fake_gh.write_text(
@@ -454,52 +451,21 @@ class SourceCollaborationE2ETest(unittest.TestCase):
         self.assertEqual("test: commit ordinary fixture change", git(self.repo, "log", "-1", "--format=%s"))
         self.assert_only_issue_views(2)
 
-    def test_installed_parity_rejects_normal_generated_template_drift(self) -> None:
+    def test_commit_does_not_check_generated_template_parity(self) -> None:
+        # ADR-0015: the Guard no longer embeds a template parity checker. Drift that used to stop `commit`
+        # ("template parity check failed") is an ordinary change now, and no renderer is installed beside the policy.
+        self.assertFalse((self.payload.parent / "render_templates.py").exists())
         (self.repo / "components" / "agent-core" / "core.txt").write_text(
             "drifted component\n", encoding="utf-8"
         )
         checked = self.invoke("publication-check", "215")
         self.assertEqual(0, checked.returncode, checked.stdout + checked.stderr)
         digest = json.loads(checked.stdout)["scope_digest"]
-        result = self.invoke("commit", "215", digest, "test: reject template drift")
-        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
-        self.assertIn("template parity check failed", result.stderr)
-        self.assertIn("template drift: smoke", result.stderr)
-        self.assertEqual("", git(self.repo, "diff", "--cached", "--name-only"))
-        self.assertEqual("fixture base", git(self.repo, "log", "-1", "--format=%s"))
+        result = self.invoke("commit", "215", digest, "test: template drift is ordinary")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertNotIn("parity", result.stderr)
+        self.assertEqual("test: template drift is ordinary", git(self.repo, "log", "-1", "--format=%s"))
         self.assert_only_issue_views(2)
-
-    def test_future_source_template_justfile_is_committed_without_execution(self) -> None:
-        sentinel = self.sandbox / "template-just-sentinel"
-        (self.repo / "just" / "template.just").write_text(
-            "check:\n" f"    @{self.write_command_sentinel(sentinel)}\n", encoding="utf-8"
-        )
-        checked=self.invoke("publication-check","215")
-        self.assert_sensitive_ready(checked,"just/template.just")
-        committed=self.invoke("commit","215",json.loads(checked.stdout)["scope_digest"],"test: next justfile")
-        self.assertEqual(0,committed.returncode,committed.stdout+committed.stderr)
-        self.assertEqual(["just/template.just"],json.loads(committed.stdout)["paths"])
-        self.assertEqual("",git(self.repo,"status","--porcelain"))
-        self.assertFalse(sentinel.exists())
-        self.assert_only_issue_views(2)
-
-
-    def test_future_renderer_is_committed_without_executing_candidate(self) -> None:
-        sentinel=self.sandbox/"renderer-sentinel"
-        (self.repo/"tools"/"render_templates.py").write_text(
-            "#!/usr/bin/env python3\nfrom pathlib import Path\n"
-            f"Path({str(sentinel)!r}).write_text('ran', encoding='utf-8')\n"
-            "raise SystemExit(0)\n",encoding="utf-8",
-        )
-        checked=self.invoke("publication-check","215")
-        self.assert_sensitive_ready(checked,"tools/render_templates.py")
-        committed=self.invoke("commit","215",json.loads(checked.stdout)["scope_digest"],"test: next renderer")
-        self.assertEqual(0,committed.returncode,committed.stdout+committed.stderr)
-        self.assertEqual(["tools/render_templates.py"],json.loads(committed.stdout)["paths"])
-        self.assertEqual("",git(self.repo,"status","--porcelain"))
-        self.assertFalse(sentinel.exists())
-        self.assert_only_issue_views(2)
-
 
 
 if __name__ == "__main__":

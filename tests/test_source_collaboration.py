@@ -159,9 +159,9 @@ class SourceCollaborationTest(unittest.TestCase):
     def test_authority_paths_are_review_sensitive_but_publishable(self) -> None:
         self.assertEqual({
             "Justfile", "just/source.just", "tools/source_collaboration.py",
-            "tools/source_publication_launcher.sh", "just/template.just",
-            "tools/render_templates.py", "flake.nix",
+            "tools/source_publication_launcher.sh", "flake.nix",
         }, source.SOURCE_AUTHORITY)
+        self.assertFalse(hasattr(source, "parity"))
         for path in sorted(source.SOURCE_AUTHORITY):
             with self.subTest(path=path):
                 target = self.root / path
@@ -179,9 +179,7 @@ class SourceCollaborationTest(unittest.TestCase):
         target.write_text("future policy\n", encoding="utf-8")
         with mock.patch.object(source, "issue_meta", side_effect=self.issue):
             result = source.publication_check(215, self.root)
-            with mock.patch.object(source, "parity") as parity:
-                committed = source.commit(215, result["scope_digest"], "test: future source policy", self.root)
-        parity.assert_called_once()
+            committed = source.commit(215, result["scope_digest"], "test: future source policy", self.root)
         self.assertEqual("COMMITTED", committed["status"])
         self.assertEqual(["tools/source_collaboration.py"], committed["paths"])
         self.assertEqual(committed["head"], git(self.root, "rev-parse", "HEAD"))
@@ -233,12 +231,12 @@ class SourceCollaborationTest(unittest.TestCase):
 
     def test_merged_source_history_is_accepted(self) -> None:
         git(self.root, "checkout", "-qb", "side")
-        target = self.root / "just/template.just"
+        target = self.root / "just/source.just"
         target.write_text("new parity\n", encoding="utf-8")
-        git(self.root, "add", "just/template.just")
+        git(self.root, "add", "just/source.just")
         git(self.root, "commit", "-qm", "new parity")
         target.write_text("trusted\n", encoding="utf-8")
-        git(self.root, "add", "just/template.just")
+        git(self.root, "add", "just/source.just")
         git(self.root, "commit", "-qm", "revert new parity")
         git(self.root, "checkout", "-q", "feat/215-source-collaboration")
         git(self.root, "merge", "--no-ff", "-qm", "merge side", "side")
@@ -339,8 +337,8 @@ class SourceCollaborationTest(unittest.TestCase):
             return original_git(root, *args, **kwargs)
 
         with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "git", side_effect=racing_git):
+            source, "git", side_effect=racing_git
+        ):
             with self.assertRaisesRegex(source.GuardError, "source changed while preparing commit"):
                 source.commit(215, expected, "test: reject staging race", self.root)
         # Failed private preparation leaves the real index untouched.
@@ -384,8 +382,8 @@ class SourceCollaborationTest(unittest.TestCase):
             return original_git(root, *args, **kwargs)
 
         with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "git", side_effect=racing_git):
+            source, "git", side_effect=racing_git
+        ):
             with self.assertRaisesRegex(source.GuardError, "unsafe local Git configuration"):
                 source.commit(215, expected, "test: no candidate clean filter", self.root)
         self.assertFalse(sentinel.exists())
@@ -437,9 +435,7 @@ class SourceCollaborationTest(unittest.TestCase):
         value = source.manifest(self.ctx())
         expected = source.digest(value)
         (self.root / "file.txt").write_text("three\n", encoding="utf-8")
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue):
             with self.assertRaisesRegex(source.GuardError, "source scope changed"):
                 source.commit(215, expected, "test: source guard", self.root)
         self.assertEqual("", git(self.root, "diff", "--cached", "--name-only"))
@@ -450,9 +446,7 @@ class SourceCollaborationTest(unittest.TestCase):
         value = source.manifest(self.ctx())
         expected = source.digest(value)
         old = git(self.root, "rev-parse", "HEAD")
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue):
             result = source.commit(215, expected, "test: source guard", self.root)
         self.assertEqual("COMMITTED", result["status"])
         self.assertNotEqual(old, result["head"])
@@ -466,8 +460,7 @@ class SourceCollaborationTest(unittest.TestCase):
         (linked / "file.txt").write_text("linked reviewed\n", encoding="utf-8")
         with mock.patch.object(source, "issue_meta", side_effect=self.issue):
             expected = source.digest(source.manifest(source.context(215, linked)))
-            with mock.patch.object(source, "parity"):
-                result = source.commit(215, expected, "test: linked Task CAS", linked)
+            result = source.commit(215, expected, "test: linked Task CAS", linked)
         self.assertEqual("COMMITTED", result["status"])
         self.assertEqual(result["head"], git(linked, "rev-parse", "refs/heads/feat/215-linked"))
         self.assertEqual(self.approved_base, git(self.root, "rev-parse", "feat/215-source-collaboration"))
@@ -495,11 +488,16 @@ class SourceCollaborationTest(unittest.TestCase):
         expected = source.digest(source.manifest(self.ctx()))
         git(self.root, "branch", "feat/215-other")
 
-        def switch_branch(_: Path) -> None:
-            git(self.root, "symbolic-ref", "HEAD", "refs/heads/feat/215-other")
+        original_git = source.git
+
+        def switch_branch(root: Path, *args: str, **kwargs):
+            result = original_git(root, *args, **kwargs)
+            if "--check" in args:  # the last step before staging (was: the parity hook point)
+                git(self.root, "symbolic-ref", "HEAD", "refs/heads/feat/215-other")
+            return result
 
         with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity", side_effect=switch_branch
+            source, "git", side_effect=switch_branch
         ):
             with self.assertRaisesRegex(source.GuardError, "not an exact registered Git worktree"):
                 source.commit(215, expected, "test: wrong branch", self.root)
@@ -519,9 +517,7 @@ class SourceCollaborationTest(unittest.TestCase):
             git(self.root, "symbolic-ref", "HEAD", "refs/heads/feat/215-other")
             return result
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "stage_source_scope", side_effect=racing_stage):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "stage_source_scope", side_effect=racing_stage):
             with self.assertRaisesRegex(source.GuardError, "branch/ref moved before commit"):
                 source.commit(215, expected, "test: staging branch switch", self.root)
         self.assertEqual("", git(self.root, "diff", "--cached", "--name-only"))
@@ -539,9 +535,7 @@ class SourceCollaborationTest(unittest.TestCase):
             git(self.root, "symbolic-ref", "HEAD", "refs/heads/feat/215-other")
             original_commit_ref(ctx, ref, old, new, value, tree, prepared_index)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "commit_ref", side_effect=racing_ref):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "commit_ref", side_effect=racing_ref):
             with self.assertRaisesRegex(source.GuardError, "not an exact registered Git worktree"):
                 source.commit(215, expected, "test: CAS branch switch", self.root)
         for name in ("feat/215-other", "feat/215-source-collaboration"):
@@ -562,9 +556,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertNotEqual(0, switch.returncode, switch.stderr)
             return original_update(root, common, ref, old, new)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             result = source.commit(215, expected, "test: exact Task ref", self.root)
         self.assertEqual(result["head"], git(self.root, "rev-parse", "feat/215-source-collaboration"))
         self.assertEqual(self.approved_base, git(self.root, "rev-parse", "feat/215-other"))
@@ -625,9 +617,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertNotEqual(0, checkout.returncode, checkout.stderr)
             return original_update(root, common, ref, old, new)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             result = source.commit(215, expected, "test: fenced real checkout", self.root)
         self.assertEqual(1, len(checkout_results))
         self.assertEqual("COMMITTED", result["status"])
@@ -664,9 +654,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertNotEqual(0, attempt.returncode, attempt.stderr)
             return original_update(root, common, ref, old, new)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             result = source.commit(215, expected, "test: linked switch fence", linked)
         self.assertEqual("COMMITTED", result["status"])
         self.assertEqual(result["head"], git(linked, "rev-parse", "HEAD"))
@@ -691,9 +679,7 @@ class SourceCollaborationTest(unittest.TestCase):
             tracked.write_text("concurrent writer\n", encoding="utf-8")
             return result
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             with self.assertRaisesRegex(source.GuardError, "exact commit.*index/worktree convergence needs reconciliation"):
                 source.commit(215, expected, "test: retain concurrent work", self.root)
         self.assertEqual(applied, [git(self.root, "rev-parse", "HEAD")])
@@ -712,9 +698,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertEqual(0, original_update(root, common, ref, old, concurrent).returncode)
             return original_update(root, common, ref, old, new)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             with self.assertRaisesRegex(source.GuardError, "commit ref conflict"):
                 source.commit(215, expected, "test: CAS moved ref", self.root)
         self.assertEqual(concurrent, git(self.root, "rev-parse", "HEAD"))
@@ -730,9 +714,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertEqual(0, applied.returncode, applied.stderr)
             return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="lost ack")
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=lost_ack):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=lost_ack):
             result = source.commit(215, expected, "test: lost CAS ack", self.root)
         self.assertEqual("COMMITTED", result["status"])
         self.assertEqual(result["head"], git(self.root, "rev-parse", "HEAD"))
@@ -751,9 +733,7 @@ class SourceCollaborationTest(unittest.TestCase):
                 raise OSError("lost ref-read acknowledgement")
             return original_probe(ctx, ref)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "pinned_ref", side_effect=flaky_probe):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "pinned_ref", side_effect=flaky_probe):
             with self.assertRaisesRegex(source.GuardError, "exact commit.*index/worktree convergence needs reconciliation"):
                 source.commit(215, expected, "test: probe interruption", self.root)
         self.assertGreaterEqual(calls, 4)
@@ -770,9 +750,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertEqual(0, applied.returncode, applied.stderr)
             raise KeyboardInterrupt()
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=interrupted_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=interrupted_update):
             with self.assertRaisesRegex(source.GuardError, "exact commit.*index/worktree convergence needs reconciliation"):
                 source.commit(215, expected, "test: interrupted CAS", self.root)
         self.assertNotEqual(self.approved_base, git(self.root, "rev-parse", "HEAD"))
@@ -781,9 +759,7 @@ class SourceCollaborationTest(unittest.TestCase):
     def test_interrupt_before_cas_preserves_unpublished_work(self) -> None:
         (self.root / "file.txt").write_text("reviewed R\n", encoding="utf-8")
         expected = source.digest(source.manifest(self.ctx()))
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=KeyboardInterrupt):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=KeyboardInterrupt):
             with self.assertRaisesRegex(source.GuardError, "commit interrupted.*still at"):
                 source.commit(215, expected, "test: interrupted before CAS", self.root)
         self.assertEqual(self.approved_base, git(self.root, "rev-parse", "HEAD"))
@@ -796,9 +772,7 @@ class SourceCollaborationTest(unittest.TestCase):
         lock = self.root / ".git" / "index.lock"
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-                source, "parity"
-            ):
+            with mock.patch.object(source, "issue_meta", side_effect=self.issue):
                 with self.assertRaisesRegex(source.GuardError, "cannot lock Task index"):
                     source.commit(215, expected, "test: respect existing lock", self.root)
             self.assertTrue(lock.exists())
@@ -817,9 +791,7 @@ class SourceCollaborationTest(unittest.TestCase):
                 raise subprocess.CalledProcessError(128, ["git", "diff"])
             return original_paths(root, cached=cached, unstaged=unstaged)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "paths", side_effect=flaky_paths):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "paths", side_effect=flaky_paths):
             with self.assertRaisesRegex(source.GuardError, "exact commit.*index/worktree convergence needs reconciliation"):
                 source.commit(215, expected, "test: post-CAS verification interruption", self.root)
         self.assertNotEqual(self.approved_base, git(self.root, "rev-parse", "HEAD"))
@@ -836,9 +808,7 @@ class SourceCollaborationTest(unittest.TestCase):
             git(self.root, "add", "extra.txt")
             return result
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "stage_source_scope", side_effect=racing_stage):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "stage_source_scope", side_effect=racing_stage):
             with self.assertRaisesRegex(source.GuardError, "shared index changed"):
                 source.commit(215, expected, "test: extra index entry", self.root)
         self.assertEqual(self.approved_base, git(self.root, "rev-parse", "HEAD"))
@@ -857,9 +827,7 @@ class SourceCollaborationTest(unittest.TestCase):
             git(root, "update-index", "--add", "--cacheinfo", "100644", oid_x, "file.txt")
             return original_stage(root, value)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "stage_source_scope", side_effect=concurrent_stage):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "stage_source_scope", side_effect=concurrent_stage):
             with self.assertRaisesRegex(source.GuardError, "index.*changed|staged.*scope"):
                 source.commit(215, expected, "test: keep X", self.root)
         self.assertEqual(self.approved_base, git(self.root, "rev-parse", "HEAD"))
@@ -882,9 +850,7 @@ class SourceCollaborationTest(unittest.TestCase):
             self.assertNotEqual(0, writer.returncode, writer.stderr)
             return original_update(root, common, ref, old, new)
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             result = source.commit(215, expected, "test: index locked before CAS", self.root)
         self.assertEqual("COMMITTED", result["status"])
         self.assertNotIn(oid_x, git(self.root, "ls-files", "--stage", "--", "file.txt"))
@@ -914,9 +880,7 @@ class SourceCollaborationTest(unittest.TestCase):
             index.write_bytes(writer_index.read_bytes())
             return applied
 
-        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(
-            source, "parity"
-        ), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
+        with mock.patch.object(source, "issue_meta", side_effect=self.issue), mock.patch.object(source, "update_task_ref", side_effect=racing_update):
             with self.assertRaisesRegex(source.GuardError, "exact commit.*index/worktree convergence needs reconciliation"):
                 source.commit(215, expected, "test: retain late X", self.root)
         self.assertNotEqual(self.approved_base, git(self.root, "rev-parse", "HEAD"))
