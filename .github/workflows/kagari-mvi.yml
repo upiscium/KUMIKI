@@ -1,0 +1,24 @@
+name: KAGARI MVI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  kagari-mvi:
+    name: kagari-mvi
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check the commands the tests use
+        run: |
+          for cmd in git flock; do
+            command -v "$cmd" || { echo "missing command: $cmd" >&2; exit 1; }
+          done
+      - name: Run KAGARI MVI tests
+        run: python3 components/kagari-mvi/test_kagari_mvi.py
