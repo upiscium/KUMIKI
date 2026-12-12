@@ -98,6 +98,21 @@ class HomeRemovedTest(unittest.TestCase):
         self.assertEqual(len(self.run_script.homes()), 1)
 
 
+def same_exit_code(new, old):
+    """128+n (n in 1..15) and -n are the same: a timeout that re-sends KILL to itself differs by OS."""
+    def norm(code):
+        return -(code - 128) if 129 <= code <= 143 else code
+    return norm(new) == norm(old)
+
+
+class SameExitCodeTest(unittest.TestCase):
+    def test_signal_exit_codes_equal_negative_signals_only_in_range(self):
+        for new, old in ((-9, 137), (137, -9), (-15, 143), (-1, 129), (7, 7), (-9, -9)):
+            self.assertTrue(same_exit_code(new, old), (new, old))
+        for new, old in ((3, -3), (124, -4), (-9, 136), (-9, 144), (-16, 144), (128, 0), (0, 1), (-9, -15)):
+            self.assertFalse(same_exit_code(new, old), (new, old))
+
+
 class SameAsBeforeTest(unittest.TestCase):
     """Exit code, merged output and the timeout match the script before #626."""
 
@@ -113,7 +128,7 @@ class SameAsBeforeTest(unittest.TestCase):
             with self.subTest(command=command):
                 old = run_script(short_grace(OLD_SCRIPT), command, seconds)
                 new = run_script(short_grace(ex.TEST_SCRIPT), command, seconds)
-                self.assertEqual(new[0], old[0])
+                self.assertTrue(same_exit_code(new[0], old[0]), (new[0], old[0]))
                 self.assertEqual(new[1], old[1])
                 self.assertEqual(new[2], old[2])
 
