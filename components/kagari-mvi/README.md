@@ -274,6 +274,8 @@ just mvi::cleanup-once OWNER/REPO    # merge 済みの PR のブランチと作�
 just mvi::test                       # 単体テスト（gh・git・sudo は偽物に差し替える）
 ```
 
+このテストは CI でも走ります（`.github/workflows/kagari-mvi.yml`、ジョブ `kagari-mvi`）。`pull_request` と `main` への `push` で、`ubuntu-latest` 上で `python3 components/kagari-mvi/test_kagari_mvi.py` を実行します。実行の前に、テストが使う `git` と `flock` がランナーにあることを確かめ、無ければ失敗にします。必須の検査（ブランチ保護）には、まだ入れていません（User の設定）。
+
 `just mvi::run-once` の既定値は、次の環境変数で上書きできます。
 
 | 環境変数 | 既定値 | 意味 |
