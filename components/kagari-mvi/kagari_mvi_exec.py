@@ -238,7 +238,7 @@ class AgentSteps:
             "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"},
         }
         grants, audit = worktree + ".grants.json", worktree + ".audit.jsonl"
-        self.write_grants(grants, audit, number, issue.get("body"))
+        self.write_grants(grants, audit, number, issue.get("body"), worktree)
         settings["hooks"] = {"PreToolUse": [{"matcher": "Bash|Edit|Write", "hooks": [
             {"type": "command", "command": ledger.hook_command(grants, audit)}]}]}
         prompt = "Issue #%d: %s\n\n%s\n" % (number, issue["title"], issue.get("body") or "")
@@ -265,15 +265,19 @@ class AgentSteps:
             raise Blocked("The declared `edit` directory `%s` cannot be used: %s. Remove or fix it, or declare "
                           "another path." % (path, refused[0]))
 
-    def write_grants(self, grants: str, audit: str, number: int, body: Optional[str] = None) -> None:
-        """Snapshot of the ledger grants for this run (the agent cannot read the ledger itself)."""
+    def write_grants(self, grants: str, audit: str, number: int, body: Optional[str] = None,
+                     worktree: Optional[str] = None) -> None:
+        """Snapshot of the ledger grants for this run (the agent cannot read the ledger itself), and the
+        absolute protected paths the Issue declared (`protected`; a trailing `/` covers what is below) (#638)."""
+        root = worktree or (grants[:-len(".grants.json")] if grants.endswith(".grants.json") else grants)
+        protected = [os.path.join(root, item) for item in allowed_protected(body) if ".." not in item.split("/")]
         self.denied = []
         now = ledger.utcnow()
         mine = ledger.for_run(ledger.load(self.ledger_path or ledger.default_path()), self.repo, number, now)
         mine += decl.grants(body, self.repo, number, now)  # this run only: never written to the ledger (#431)
         self.declared, self.used = decl.matches(body), []
         # Never follow a link left in the shared worktree directory: the old file or link is removed first.
-        ledger.create_private(grants, 0o644, json.dumps({"grants": mine}))
+        ledger.create_private(grants, 0o644, json.dumps({"grants": mine, "protected": protected}))
         ledger.create_private(audit, 0o660)  # the hook runs as the agent user and appends here
 
     def run_review(self, workdir: str, review_dir: str, number: int, criteria: List[str],

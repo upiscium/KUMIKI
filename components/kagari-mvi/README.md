@@ -97,6 +97,8 @@ Claude を起動する前に止められる。
 
 保護するファイル（下の「`run-once` の動作」の 6）を変える必要がある Issue では、`### 変更する保護ファイル`（`### Protected files to change` でも可）の見出しの下に、変えてよいパスを箇条書きで書きます。1 行に 1 つのパスを、リポジトリの直下から書きます（backtick で囲んでもよく、後ろに説明を添えてもかまいません）。末尾が `/` ならその下すべてを指します。承認することで、この変更も許したことになります。
 
+宣言した保護するファイルは、Claude の `permissions.deny` を外すだけでなく、PreToolUse hook（台帳）も `Edit`・`Write` を拒否せず、Claude の通常の判定に任せます（#638）。runner が、許可のスナップショット（`<worktree>.grants.json`）の `protected` に、宣言した項目の worktree の絶対パスを書き、hook がそれを読みます（末尾が `/` の項目は、その下すべて。`..` を含むパスは当たりません。一覧の無い古いスナップショットは空として読みます）。宣言していない保護するファイルは、ほかに宣言があっても、hook が拒否します。
+
 ````markdown
 ### 変更する保護ファイル
 - .github/workflows/ci.yml
@@ -395,7 +397,7 @@ WantedBy=timers.target
 - `kagari-mvi ledger add --kind bash|ssh|edit --match … [--scope issue|repo|host] [--repo O/R] [--issue N] [--days 30] --reason …`、`ledger revoke ID`、`ledger list [--all]`。root から実行すると `kagari-runner` として動く。
 - 判定は PreToolUse hook（`--settings`）。`kagari-agent` は台帳を読めないので、run-once が起動前に、その実行に効く許可（リポジトリ・Issue・期限・取り消しで絞ったもの）だけを `issue-N.grants.json` に写す。`--permission-prompts none` はそのまま。
 - 一致すれば許可し、`logs/<repo>/issue-N-claude-ledger.jsonl` と PR のテスト結果コメントに、どの許可で通したかを残す。
-- `DENIED_COMMANDS`（`curl`・`wget`・`gh`・`git push`・`ssh` など）は、Claude の `permissions.deny` に入れ、hook も拒否する。環境変数の接頭辞（`FOO=1 curl`）・`env`/`time`/`xargs` などのラッパー・`bash -c`・`$(...)`・バッククォート・`git -C . push` の中も見る。解析できないものは拒否側に倒す。hook の allow が deny ルールに勝つかは、実機で未確認のため、当面は deny を優先し、`DENIED_COMMANDS` の許可（`ssh` の `--kind ssh` を含む）は `ledger add` が受け付けない。`--match '*'` も、広すぎる edit の `--match`（`/*` など）も受け付けない。保護ファイルへの edit は、許可があっても hook が拒否する。
+- `DENIED_COMMANDS`（`curl`・`wget`・`gh`・`git push`・`ssh` など）は、Claude の `permissions.deny` に入れ、hook も拒否する。環境変数の接頭辞（`FOO=1 curl`）・`env`/`time`/`xargs` などのラッパー・`bash -c`・`$(...)`・バッククォート・`git -C . push` の中も見る。解析できないものは拒否側に倒す。hook の allow が deny ルールに勝つかは、実機で未確認のため、当面は deny を優先し、`DENIED_COMMANDS` の許可（`ssh` の `--kind ssh` を含む）は `ledger add` が受け付けない。`--match '*'` も、広すぎる edit の `--match`（`/*` など）も受け付けない。保護ファイルへの edit は、許可があっても hook が拒否する。ただし、その Issue が `### 変更する保護ファイル` で宣言したパスは、スナップショットの `protected` に当たるので拒否せず、判定を保留する（#638）。台帳の `ledger add --kind edit` では、保護ファイルを通せない。
 - Bash は構文として照合する。`&&` `;` `|` `&`・リダイレクト・`$(...)`・解析できないコマンドは、台帳に一致しても自動では許可しない。語の途中の `#` はコメントにしない（`ls a#b && curl x` は複合コマンド）。`ssh` の判定は、`-o ProxyCommand` / `LocalCommand` / `PermitLocalCommand` / `KnownHostsCommand` / `ProxyJump` と `-J`・`-F`・`-S`・`-W` を自動許可しない。
 - `grants.json` と audit は、symlink を辿らず、既存のものを消してから作る（`O_NOFOLLOW`）。`ledger` は root か `kagari-runner` 以外では止まる。blocked コメントに書くコマンドは、`@` の後ろにゼロ幅スペースを入れ、通知が飛ばないようにする。台帳が壊れている（JSON として読めない）と、run-once はその Issue を `blocked` にして止まる。
 - 一致しない操作は今までどおり拒否され、`blocked` のコメント 1 件に、拒否した操作を出どころごとの見出しで書く（#578）。hook の deny（見出し `Operations denied in this run (no matching permission ledger grant):`）には、登録できる許可の候補（有効範囲ごと）を付ける。Claude 本体の denial（見出し `Operations Claude itself refused in this run …`。`--restricted` の閉じ込めや権限の既定など）には、台帳の許可では通らない可能性があるので候補を付けず、hook が `allow` を記録した操作なら「the hook allowed this one」と書く。同じ操作が両方にあるときは hook の deny だけを 1 回載せる。`blocked` にならない実行でも、拒否された操作（出どころ・ツール・対象）を、ランナーのコメントの `denied operations:` に載せる。人間の回答を待つ仕組みは段階 2。
