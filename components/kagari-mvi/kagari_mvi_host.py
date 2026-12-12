@@ -19,6 +19,7 @@ import kagari_mvi_consts as consts
 import kagari_mvi_creds as creds
 import kagari_mvi_service as service
 import kagari_mvi_slots as slots_mod
+import kagari_mvi_interval as interval_mod
 import kagari_mvi_units as units
 from kagari_mvi_exec import CommandError, Runner, subprocess_runner
 
@@ -37,15 +38,14 @@ IDS = (["group:" + GROUP, "user:" + RUNNER, "user:" + AGENT, "sudoers:" + SUDOER
 KEPT_KINDS = ("group", "user", "dir")  # kept by default (ADR-0012 D4)
 
 
-def unit_texts(slots: int = 1, api_bind: str = api.DEFAULT_BIND) -> Dict[str, str]:
+def unit_texts(slots: int = 1, api_bind: str = api.DEFAULT_BIND, interval: int = interval_mod.DEFAULT) -> Dict[str, str]:
     cmd = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % CHECKOUT
     loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then update/orientation/cleanup-once (#436 3c, #604, #612)
     return {
         SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then update/orientation/cleanup-once in order\n"
                   "ConditionPathExists=%s\n\n[Service]\nType=oneshot\nUser=%s\nTimeoutStartSec=3h\n"
                   "ExecStart=/bin/sh -c '%s'\n" % (TARGETS, RUNNER, loop)),
-        TIMER: ("[Unit]\nDescription=KAGARI MVI timer\n\n[Timer]\nOnBootSec=5min\n"
-                "OnUnitInactiveSec=10min\n\n[Install]\nWantedBy=timers.target\n"),
+        TIMER: interval_mod.timer_text(interval),
         SUDOERS: "%s ALL=(%s) NOPASSWD: ALL\n" % (RUNNER, AGENT),
         SLOTS: "%d\n" % slots, API_SERVICE: api.unit_text(cmd, RUNNER), API_CONF: api_bind + "\n",
     }
@@ -54,24 +54,25 @@ def unit_texts(slots: int = 1, api_bind: str = api.DEFAULT_BIND) -> Dict[str, st
 class Host:
     def __init__(self, root: str = "/", run: Runner = subprocess_runner, out: Callable[[str], None] = print,
                  kumiki_url: str = KUMIKI_URL, kumiki_ref: Optional[str] = None,
-                 now: Callable[[], float] = time.time, slots: Optional[int] = None, api_bind: Optional[str] = None) -> None:
+                 now: Callable[[], float] = time.time, slots: Optional[int] = None, api_bind: Optional[str] = None,
+                 interval: Optional[int] = None) -> None:
         if kumiki_ref and kumiki_ref.startswith("-"):
             raise ValueError("the KUMIKI revision must not start with `-`: %s" % kumiki_ref)
         if slots is not None and not 1 <= slots <= consts.MAX_SLOTS:
             raise ValueError("--slots must be from 1 to %d: %r" % (consts.MAX_SLOTS, slots))
+        interval_mod.check(interval)
         api.check_bind(api_bind)
-        self.root, self.run, self.out = root, run, out
-        self.asked_slots, self.asked_api = slots, api_bind  # what the caller gave (reinstall passes them on to the new code)
-        self.kumiki_url, self.now = kumiki_url, now
+        self.root, self.run, self.out, self.kumiki_url, self.now = root, run, out, kumiki_url, now
+        self.asked_slots, self.asked_api, self.asked_interval = slots, api_bind, interval  # what the caller gave (reinstall passes them on to the new code)
         self.recorded_ref = self.load_ref()
-        self.kumiki_ref = kumiki_ref or self.recorded_ref or "main"  # repair / reinstall keep the pin unless told
-        self.made_checkout = False  # the receipt's pin changes only when a checkout is made here
-        self.recorded_slots = self.load_slots()
-        self.slots = slots or self.recorded_slots or 1  # reinstall keeps the receipt's N unless told
-        self.made_slots = False  # the receipt's N changes only when the file is made here
+        self.kumiki_ref, self.made_checkout = kumiki_ref or self.recorded_ref or "main", False  # reinstall keeps the pin unless told; it changes only when a checkout is made
+        self.recorded_slots = interval_mod.recorded(self.receipt_value("slots"), consts.MAX_SLOTS)
+        self.slots, self.made_slots = slots or self.recorded_slots or 1, False  # reinstall keeps the receipt's N unless told; it changes only when the file is made
         self.recorded_api = api.valid_bind(self.receipt_value("api_bind"))
         self.api_bind, self.made_api = api_bind or self.recorded_api or api.DEFAULT_BIND, False  # as for N (#611)
-        self.texts = unit_texts(self.slots, self.api_bind)
+        self.recorded_interval = interval_mod.recorded(self.receipt_value("interval"))
+        self.interval, self.made_interval = interval or self.recorded_interval or interval_mod.DEFAULT, False  # as for N (#645)
+        self.texts = unit_texts(self.slots, self.api_bind, self.interval)
 
     def p(self, path: str) -> str:
         return os.path.join(self.root, path.lstrip("/"))
@@ -189,6 +190,7 @@ class Host:
             self.write_file(target, 0o440 if kind == "sudoers" else 0o644)
             self.made_slots = self.made_slots or target == SLOTS
             self.made_api = self.made_api or target == API_CONF
+            self.made_interval = self.made_interval or target == TIMER
 
     def conflict(self, target: str) -> bool:
         """True when something that is not an empty directory is where the checkout goes."""
@@ -236,10 +238,6 @@ class Host:
         ref = self.receipt_value("kumiki_ref")
         return ref if isinstance(ref, str) and ref and not ref.startswith("-") else None
 
-    def load_slots(self) -> Optional[int]:
-        count = self.receipt_value("slots")
-        return count if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= consts.MAX_SLOTS else None
-
     def load(self) -> Dict[str, str]:
         try:
             with open(self.p(RECEIPT), encoding="utf-8") as handle:
@@ -259,7 +257,7 @@ class Host:
             count = self.slots if self.made_slots or not self.recorded_slots else self.recorded_slots
             bind = self.api_bind if self.made_api or not self.recorded_api else self.recorded_api
             json.dump({"items": items, "kumiki_ref": pinned, "slots": count, "api_bind": bind,
-                       "updated": int(self.now())}, handle, indent=2, sort_keys=True)
+                       "interval": interval_mod.kept(self.made_interval, self.interval, self.recorded_interval), "updated": int(self.now())}, handle, indent=2, sort_keys=True)
 
     def plan(self) -> List[str]:
         return [item for item in IDS if self.fingerprint(item) is None]
@@ -401,6 +399,7 @@ class Host:
         """`uninstall`, then the NEW checkout's own `install` in another process (kagari_mvi_update.py)."""
         import kagari_mvi_update as update
         given = (["--slots", str(self.asked_slots)] if self.asked_slots else []) + (["--api-bind", self.asked_api] if self.asked_api else [])
+        given += ["--interval", str(self.asked_interval)] if self.asked_interval else []
         return update.reinstall(self, given if args is None else args)
 
     def service_busy(self) -> bool:
@@ -446,6 +445,7 @@ class Host:
         if not listed:
             self.out("diagnostic: no target repository is registered (run `register OWNER/REPO`)")
         self.out("slots      N=%s" % self.slots_now(receipt))
+        self.out("interval   %d min" % self.interval)
         self.out(api.status_line(self.p, self.run, lambda note: self.out("diagnostic: " + note)))
         for line in self.credentials():
             self.out("diagnostic: " + line)

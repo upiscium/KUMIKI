@@ -100,10 +100,10 @@ class FakeSystem:
             raise CommandError(args, 1, "boom")
         rest = args[3:]
         pick = lambda flag: rest[rest.index(flag) + 1] if flag in rest else None  # noqa: E731
-        slots = pick("--slots")
+        slots, interval = pick("--slots"), pick("--interval")
         lines = []
         child = host.Host(self.root, run=self, out=lines.append, kumiki_ref=pick("--kumiki-ref"),
-                          slots=int(slots) if slots else None)
+                          slots=int(slots) if slots else None, interval=int(interval) if interval else None)
         code = child.install()
         if code:
             raise CommandError(args, code, "\n".join(lines))

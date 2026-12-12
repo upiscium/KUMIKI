@@ -11,6 +11,7 @@ import shutil
 from typing import List, Optional, Sequence, Tuple
 
 import kagari_mvi_host as hostmod
+import kagari_mvi_interval as interval
 from kagari_mvi_exec import CommandError
 
 SCRIPT = "components/kagari-mvi/kagari_mvi.py"
@@ -30,6 +31,7 @@ def split_args(args: Sequence[str]) -> Tuple[Optional[str], List[str]]:
 def reinstall_cli(args: Sequence[str]) -> int:
     try:
         ref, passed = split_args(args)
+        interval.check_args(passed)  # before anything is uninstalled
         return reinstall(hostmod.Host(kumiki_ref=ref), passed)
     except ValueError as error:
         print("kagari_mvi: %s" % error)

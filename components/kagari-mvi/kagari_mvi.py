@@ -12,8 +12,7 @@ import argparse
 import contextlib
 import json
 import os
-import subprocess
-import sys
+import subprocess, sys  # noqa: E401
 import urllib.parse
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -31,8 +30,8 @@ from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 from kagari_mvi_update_pr import UpdateSteps
-import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger  # noqa: E401
-import kagari_mvi_consts as consts, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
+import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger, kagari_mvi_consts as consts  # noqa: E401
+import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_api as api, kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -444,6 +443,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     for each in (host[0], host[4]):
         each.add_argument("--kumiki-ref", help="KUMIKI revision to pin (default: the one in the receipt, else main)")
         each.add_argument("--slots", type=int, help="agents allowed at once, 1-%d (default: the receipt's, else 1)" % consts.MAX_SLOTS)
+        each.add_argument("--interval", type=int, help="minutes between the end of one cycle and the next, 1-%d (default: the receipt's, else %d)" % (interval.MAX, interval.DEFAULT))
         each.add_argument("--api-bind", help="HOST:PORT of the read-only API (default: the receipt's, else %s)" % api.DEFAULT_BIND)
     host[2].add_argument("--purge", action="store_true", help="also remove users, group and /srv/kagari")
     return parser.parse_args(argv)
@@ -456,7 +456,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(raw)
     try:
         if args.command in ("install", "status", "uninstall", "repair"):
-            host = Host(kumiki_ref=getattr(args, "kumiki_ref", None), slots=getattr(args, "slots", None), api_bind=getattr(args, "api_bind", None))
+            host = Host(**{key: getattr(args, key, None) for key in ("kumiki_ref", "slots", "api_bind", "interval")})
             return {"install": lambda: host.install(args.dry_run, args.adopt), "status": host.status,
                     "uninstall": lambda: host.uninstall(args.purge), "repair": host.repair}[args.command]()
         if args.command == "register":
