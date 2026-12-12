@@ -1,6 +1,6 @@
 """Target repositories (ADR-0012 D1/D5): register / unregister, kept in one host file.
 
-The list is /etc/kagari-mvi/targets, one `OWNER/REPO ACTOR [WORKERS]` per line; the timer reads it and
+The list is /etc/kagari-mvi/targets, one `OWNER/REPO ACTOR [WORKERS] [plan=N[,N]]` per line; the timer reads it and
 calls run-once, review-once and cleanup-once for every line. Nothing is put in the repository.
 `root` and `run` can be replaced, so that the tests touch no real host.
 """
@@ -119,9 +119,13 @@ def commits_local_settings(repo: str, run: Runner) -> bool:
 
 def register(repo: str, actors: Optional[List[str]] = None, root: str = "/", run: Runner = subprocess_runner,
              ensure_labels: Optional[Callable[[], List[str]]] = None,
-             out: Callable[[str], None] = print, workers: Optional[int] = None) -> int:
+             out: Callable[[str], None] = print, workers: Optional[int] = None,
+             plans: Optional[List[int]] = None) -> int:
     if workers is not None and not 1 <= workers <= service.MAX_WORKERS:
         raise ValueError("--workers must be 1..%d: %r" % (service.MAX_WORKERS, workers))
+    if plans and not (len(plans) <= 5 and all(isinstance(n, int) and n >= 1 for n in plans)):
+        raise ValueError("--plan-issue must be 1..5 positive integers: %r" % (plans,))
+    plan = "plan=" + ",".join(str(n) for n in plans) if plans else ""
     actors = [a.strip() for value in (actors or []) for a in value.split(",") if a.strip()]
     actors = actors or [repo.split("/")[0]]  # default: the owner
     check_names(repo, actors)
@@ -146,10 +150,20 @@ def register(repo: str, actors: Optional[List[str]] = None, root: str = "/", run
     created = ensure_labels() if ensure_labels else []
     with locked(path):  # the list may have changed during the calls above: read it again here
         key = check_actor()
+        if key is not None and plan:  # the plan is replaced in place: WORKERS and the actor stay
+            lines = read_lines(path)
+            for i, line in enumerate(lines):
+                fields = entry(line)
+                if fields and fields[0] == key:
+                    lines[i] = " ".join(service.split_plan(fields)[0] + [plan])
+            write_lines(path, lines)
+            out("registered: %s (plan replaced: %s)" % (key, plan))
+            return 0
         if key is not None:
             out("already registered: %s%s" % (key, " (labels created: %s)" % ", ".join(created) if created else ""))
             return 0
-        write_lines(path, read_lines(path) + ["%s %s%s" % (repo, actor, " %d" % workers if workers else "")])
+        write_lines(path, read_lines(path) + ["%s %s%s" % (repo, actor, " %d" % workers if workers else "")
+                                                 + (" " + plan if plan else "")])
     out("registered: %s (actor %s); labels created: %s" % (repo, actor, ", ".join(created) or "(none)"))
     return 0
 

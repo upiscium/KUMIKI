@@ -71,7 +71,6 @@ class OrientationInTheCycleTest(unittest.TestCase):
                                                  ("cleanup-once", "a/x"), ("cleanup-once", "b/y")])
         self.assertIn("orientation-once --repo a/x --out-dir %s" % orientation.DEFAULT_DIR, calls)
         self.assertEqual(service.ORIENTATION_DIR, orientation.DEFAULT_DIR)
-        self.assertNotIn("--plan-issue", host.unit_texts()[host.SERVICE])  # #612 req 4: no plan source yet
 
     def test_an_orientation_failure_is_logged_with_the_repo_and_fails_nothing(self):  # AC2
         code, calls, _, err = run_body(self.tmp, "a/x alice\nb/y bob\n", {"orientation-once a/x": 1})
