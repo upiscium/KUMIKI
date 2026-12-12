@@ -66,6 +66,7 @@
           };
         })
     // {
+    nixosModules.kagari-mvi = import ./components/kagari-mvi/module.nix self;
     templates = {
       python = {
         path = ./templates/agent-python;

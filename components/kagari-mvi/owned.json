@@ -1,0 +1,76 @@
+{
+  "dirs": [
+    {
+      "group": "kagari",
+      "mode": "750",
+      "owner": "kagari-runner",
+      "path": "/srv/kagari"
+    },
+    {
+      "group": "kagari",
+      "mode": "3770",
+      "owner": "kagari-runner",
+      "path": "/srv/kagari/wt"
+    },
+    {
+      "group": "kagari",
+      "mode": "700",
+      "owner": "kagari-runner",
+      "path": "/srv/kagari/repos"
+    },
+    {
+      "group": "kagari",
+      "mode": "700",
+      "owner": "kagari-runner",
+      "path": "/srv/kagari/logs"
+    }
+  ],
+  "etc": {
+    "kagari-mvi/api": "@API_BIND@\n",
+    "kagari-mvi/slots": "@SLOTS@\n"
+  },
+  "group": "kagari",
+  "limits": {
+    "apiBindDefault": "127.0.0.1:30003",
+    "intervalDefault": 10,
+    "intervalMax": 60,
+    "slotsMax": 16
+  },
+  "marker": "kagari-mvi/nixos-module",
+  "sudoers": "kagari-runner ALL=(kagari-agent) NOPASSWD: ALL\n",
+  "targets": "kagari-mvi/targets",
+  "units": {
+    "kagari-mvi-api.service": {
+      "text": "[Unit]\nDescription=KAGARI MVI: read-only API (ADR-0014)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=kagari-runner\nExecStart=@PYTHON@ @KUMIKI@/components/kagari-mvi/kagari_mvi.py api-serve\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=multi-user.target\n",
+      "wantedBy": [
+        "multi-user.target"
+      ]
+    },
+    "kagari-mvi.service": {
+      "text": "[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then update/orientation/cleanup-once in order\nConditionPathExists=/etc/kagari-mvi/targets\n\n[Service]\nType=oneshot\nUser=kagari-runner\nTimeoutStartSec=3h\nExecStart=/bin/sh -c 'set -f; used() { o=$$(gh api rate_limit --jq .resources.core.used 2>&1); c=$$?; o=$$(echo $$o); if [ $$c -ne 0 ]; then echo \"kagari-mvi: github core used unreadable (gh exit $$c): $$o\" >&2; return; fi; case \"$$o\" in \"\"|*[!0-9]*) echo \"kagari-mvi: github core used unreadable (not a number): $$o\" >&2; return;; esac; echo $$o; }; u0=$$(used); plan_ok() { case \"$$1\" in \"\"|*[!0-9,]*|,*|*,) return 1;; esac; ( IFS=,; set -- $$1; [ $$# -le 5 ] || exit 1; for n; do case \"$$n\" in \"\"|0*) exit 1;; esac; done ); }; rc=0; repos=\"\"; plans=\"\"; pids=\"\"; set -f; while read -r r a w x || [ -n \"$$r\" ]; do case \"$$r\" in \"\"|\"#\"*) continue;; esac; pl=\"\"; case \"$$w\" in plan=*) pl=$$w; w=\"\";; esac; case \"$$x\" in plan=*) if [ -z \"$$pl\" ] && case \"$$x\" in *[[:space:]]*) false;; esac; then pl=$$x; x=\"\"; fi;; esac; case \"$$w\" in \"\") k=1;; [1-8]) k=$$w;; *) k=0;; esac; if [ \"$$k\" = 0 ] || [ -n \"$$x\" ]; then echo \"kagari-mvi: invalid WORKERS, row not run: $$r $$a $$w $$x\" >&2; rc=1; continue; fi; if [ -n \"$$pl\" ]; then if plan_ok \"$${pl#plan=}\"; then plans=\"$$plans $$r=$${pl#plan=}\"; else echo \"kagari-mvi: invalid plan=, orientation-once runs without --plan-issue: $$r $$pl\" >&2; fi; fi; repos=\"$$repos $$r\"; n=0; while [ $$n -lt $$k ]; do n=$$((n+1)); ( @PYTHON@ @KUMIKI@/components/kagari-mvi/kagari_mvi.py work-once --repo \"$$r\" --workdir /srv/kagari --allow-actor \"$$a\" </dev/null; c=$$?; [ $$c -eq 3 ] && exit 0; [ $$c -eq 0 ] || echo \"kagari-mvi: work-once failed (exit $$c): $$r\" >&2; exit $$c ) & pids=\"$$pids $$!\"; done; done < /etc/kagari-mvi/targets; for p in $$pids; do wait $$p || rc=1; done; for r in $$repos; do @PYTHON@ @KUMIKI@/components/kagari-mvi/kagari_mvi.py update-once --repo \"$$r\" --workdir /srv/kagari </dev/null || [ $$? -eq 3 ] || rc=1; done; for r in $$repos; do p=\"\"; for q in $$plans; do case \"$$q\" in \"$$r=\"*) p=$${q##*=};; esac; done; pa=$$(IFS=,; o=\"\"; for n in $$p; do o=\"$$o --plan-issue $$n\"; done; echo \"$$o\"); @PYTHON@ @KUMIKI@/components/kagari-mvi/kagari_mvi.py orientation-once --repo \"$$r\" --out-dir /srv/kagari/orientation $$pa </dev/null; c=$$?; [ $$c -eq 0 ] || echo \"kagari-mvi: orientation-once failed (exit $$c, service not failed): $$r\" >&2; done; for r in $$repos; do @PYTHON@ @KUMIKI@/components/kagari-mvi/kagari_mvi.py cleanup-once --repo \"$$r\" --workdir /srv/kagari </dev/null || [ $$? -eq 3 ] || rc=1; done; u1=$$(used); if [ -n \"$$u0\" ] && [ -n \"$$u1\" ]; then echo \"kagari-mvi: github core used: $$u0 -> $$u1 (+$$((u1-u0)))\"; else echo \"kagari-mvi: github core used: not measured (reason above)\" >&2; fi; exit $$rc'\n",
+      "wantedBy": []
+    },
+    "kagari-mvi.timer": {
+      "text": "[Unit]\nDescription=KAGARI MVI timer\n\n[Timer]\nOnBootSec=5min\nOnUnitInactiveSec=@INTERVAL@min\n\n[Install]\nWantedBy=timers.target\n",
+      "wantedBy": [
+        "timers.target"
+      ]
+    }
+  },
+  "users": [
+    {
+      "extraGroups": [
+        "kagari"
+      ],
+      "name": "kagari-runner",
+      "shell": "/bin/bash"
+    },
+    {
+      "extraGroups": [
+        "kagari"
+      ],
+      "name": "kagari-agent",
+      "shell": "/bin/bash"
+    }
+  ]
+}

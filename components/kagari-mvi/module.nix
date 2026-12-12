@@ -1,0 +1,64 @@
+# NixOS module of KAGARI MVI (#504, ADR-0012 追補). What is owned comes from owned.json, which
+# kagari_mvi_owned.py writes: the imperative `install` is made from the same list (a test keeps both equal).
+# GitHub and Claude logins are not made here (README: kagari-runner's `gh`, kagari-agent's Claude).
+self: { config, lib, pkgs, ... }:
+let
+  cfg = config.services.kagari-mvi;
+  owned = builtins.fromJSON (builtins.readFile ./owned.json);
+  kumiki = "${self}";
+  python = "${pkgs.python3}/bin/python3";
+  binPath = "/run/wrappers/bin:${lib.makeBinPath [ pkgs.git pkgs.gh pkgs.openssh pkgs.python3 pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.bash ]}:/run/current-system/sw/bin";
+  fill = text: builtins.replaceStrings
+    [ "@KUMIKI@" "@PYTHON@" "@SLOTS@" "@INTERVAL@" "@API_BIND@" ]
+    [ kumiki python (toString cfg.slots) (toString cfg.interval) cfg.apiBind ] text;
+  # Only difference from the imperative unit: PATH, because a NixOS unit has no /usr/bin.
+  withPath = text: builtins.replaceStrings [ "[Service]\n" ] [ "[Service]\nEnvironment=PATH=${binPath}\n" ] text;
+  unitText = name: unit: withPath (fill unit.text);
+in {
+  options.services.kagari-mvi = {
+    enable = lib.mkEnableOption "KAGARI MVI worker (timer, read-only API, users and directories)";
+    slots = lib.mkOption {
+      type = lib.types.ints.between 1 owned.limits.slotsMax;
+      default = 1;
+      description = "Agents allowed at once on this host (/etc/kagari-mvi/slots).";
+    };
+    interval = lib.mkOption {
+      type = lib.types.ints.between 1 owned.limits.intervalMax;
+      default = owned.limits.intervalDefault;
+      description = "Minutes between the end of one cycle and the next (OnUnitInactiveSec).";
+    };
+    apiBind = lib.mkOption {
+      type = lib.types.str;
+      default = owned.limits.apiBindDefault;
+      description = "HOST:PORT of the read-only API (/etc/kagari-mvi/api).";
+    };
+    targets = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "upiscium/kagari-mvi-sandbox upiscium 1" ];
+      description = "Rows of /etc/kagari-mvi/targets: `OWNER/REPO ACTOR [WORKERS] [plan=N[,N]]`.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    users.groups = { ${owned.group} = { }; }
+      // builtins.listToAttrs (map (u: { name = u.name; value = { }; }) owned.users);
+    users.users = builtins.listToAttrs (map (u: {
+      name = u.name;
+      value = { isNormalUser = true; createHome = true; group = u.name; shell = "/bin/bash"; extraGroups = u.extraGroups; };
+    }) owned.users);
+
+    systemd.tmpfiles.rules = map (d: "d ${d.path} ${d.mode} ${d.owner} ${d.group} -") owned.dirs;
+    security.sudo.extraConfig = owned.sudoers;
+
+    environment.etc = (lib.mapAttrs' (path: text: lib.nameValuePair path { text = fill text; }) owned.etc) // {
+      ${owned.targets}.text = lib.concatMapStrings (row: row + "\n") cfg.targets;
+      ${owned.marker}.text = "managed by the NixOS module services.kagari-mvi; KUMIKI ${kumiki}\n";
+    };
+
+    systemd.units = lib.mapAttrs (name: unit: {
+      text = unitText name unit;
+      wantedBy = unit.wantedBy;
+    }) owned.units;
+  };
+}
