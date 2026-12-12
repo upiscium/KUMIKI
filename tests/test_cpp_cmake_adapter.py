@@ -8,14 +8,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CppCMakeAdapterContractTest(unittest.TestCase):
-    def test_manifest_and_generated_adapter(self) -> None:
-        manifest = json.loads((ROOT / "templates" / "manifest.json").read_text())
-        self.assertEqual(manifest["templates"]["agent-cpp-cmake"]["adapter"], "cpp-cmake")
-        self.assertEqual(
-            (ROOT / "templates" / "agent-cpp-cmake" / ".automation" / "ADAPTER").read_text().strip(),
-            "cpp-cmake",
-        )
-
     def test_stable_project_api_and_submodules(self) -> None:
         text = (ROOT / "components" / "adapters" / "cpp-cmake" / "just" / "project" / "mod.just").read_text()
         for recipe in ("doctor:", "configure:", "format-check:", "lint:", "test:", "build:", "check:"):
@@ -27,10 +19,7 @@ class CppCMakeAdapterContractTest(unittest.TestCase):
         self.assertIn("test: build tests::all", text)
 
     def test_doctor_uses_configured_cxx_with_generic_fallback(self) -> None:
-        for adapter in (
-            ROOT / "components" / "adapters" / "cpp-cmake",
-            ROOT / "templates" / "agent-cpp-cmake",
-        ):
+        for adapter in (ROOT / "components" / "adapters" / "cpp-cmake",):
             project = (adapter / "just" / "project" / "mod.just").read_text(encoding="utf-8")
             self.assertIn('compiler="${CXX:-c++}"', project)
             self.assertIn('command -v "$compiler"', project)
@@ -43,32 +32,6 @@ class CppCMakeAdapterContractTest(unittest.TestCase):
         self.assertIn("${CMAKE_BUILD_DIR:-.build/default}", cmake)
         self.assertNotIn("--target clean", cmake)
         self.assertNotIn("rm -rf", cmake)
-
-    def test_generated_source_parity(self) -> None:
-        source = ROOT / "components" / "adapters" / "cpp-cmake"
-        generated = ROOT / "templates" / "agent-cpp-cmake"
-        for relative in (
-            ".automation/ADAPTER",
-            ".automation/INIT.fragment.md",
-            ".automation/adoption.toml",
-            ".clang-format",
-            ".clang-tidy",
-            ".envrc",
-            "CMakeLists.txt",
-            "CMakePresets.json",
-            "README.md",
-            "flake.nix",
-            "include/project/lib.hpp",
-            "just/project/cmake.just",
-            "just/project/mod.just",
-            "just/project/quality.just",
-            "just/project/repository.just",
-            "just/project/test.just",
-            "src/lib.cpp",
-            "src/main.cpp",
-            "tests/test_smoke.cpp",
-        ):
-            self.assertEqual((source / relative).read_bytes(), (generated / relative).read_bytes(), relative)
 
 
 if __name__ == "__main__":

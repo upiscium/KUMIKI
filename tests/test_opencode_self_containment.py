@@ -7,15 +7,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATES = (
-    "agent-base",
-    "agent-python",
-    "agent-rust",
-    "agent-nix",
-    "agent-cpp-cmake",
-    "agent-typescript-node",
-)
-
 
 class OpencodeSelfContainmentTest(unittest.TestCase):
     def test_root_flake_and_lock_have_no_external_contract_input_or_check(self) -> None:
@@ -37,21 +28,13 @@ class OpencodeSelfContainmentTest(unittest.TestCase):
         )
         self.assertFalse((ROOT / "tools" / "check_opencode_contract_lock_update.py").exists())
 
-    def test_retired_permission_manifests_are_absent_from_core_and_templates(self) -> None:
+    def test_retired_permission_manifests_are_absent_from_core(self) -> None:
         source_directories = [ROOT / "components" / "agent-core"]
-        source_directories.extend(ROOT / "templates" / template for template in TEMPLATES)
 
         for directory in source_directories:
             with self.subTest(directory=directory.relative_to(ROOT)):
                 self.assertTrue(directory.is_dir())
                 self.assertFalse((directory / "opencode-contract-permissions.toml").exists())
-
-    def test_generated_flakes_do_not_depend_on_the_retired_contract_input(self) -> None:
-        for template in TEMPLATES:
-            flake = (ROOT / "templates" / template / "flake.nix").read_text(encoding="utf-8")
-            with self.subTest(template=template):
-                for identity in ("opencodeContract", "OpencodeContract", "opencode-contract"):
-                    self.assertNotIn(identity, flake)
 
     def test_agent_core_v3_version_retained_and_current_upstream_is_kumiki(self) -> None:
         core = ROOT / "components" / "agent-core" / ".automation"
@@ -96,7 +79,6 @@ else:
             "python3 tools/ci_contract_runner.py verify",
             "python3 tools/ci_contract_runner.py run",
             "python3 tools/ci_contract_runner.py reconcile",
-            "python3 tools/render_templates.py check",
             "nix flake check --all-systems --no-build --no-update-lock-file",
             "tests.test_source_bootstrap_upgrade_bridge.BootstrapUpgradeBridgeTest.test_installed_maintenance_check_preserves_active_receipt_paths",
         ):

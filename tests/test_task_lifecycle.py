@@ -572,37 +572,6 @@ class TaskLifecycleTest(unittest.TestCase):
             with self.assertRaisesRegex(lifecycle.LifecycleError, "unresolved"):
                 lifecycle.require_resolved_contract(record, "19")
 
-    def test_generated_lifecycle_files_match_sources(self) -> None:
-        pairs = []
-        for template in ("agent-base", "agent-cpp-cmake", "agent-nix", "agent-python", "agent-rust", "agent-typescript-node"):
-            pairs.extend([
-                (
-                    ROOT / "components" / "agent-core" / ".automation" / "bin" / "task_lifecycle.py",
-                    ROOT / "templates" / template / ".automation" / "bin" / "task_lifecycle.py",
-                ),
-                (
-                    ROOT / "components" / "agent-core" / ".automation" / "bin" / "task_contract.py",
-                    ROOT / "templates" / template / ".automation" / "bin" / "task_contract.py",
-                ),
-            ])
-        pairs.extend([
-            (
-                ROOT / "components" / "agent-core" / ".automation" / "just" / "agent.just",
-                ROOT / "templates" / "agent-base" / ".automation" / "just" / "agent.just",
-            ),
-            (
-                ROOT / "components" / "agent-core" / ".automation" / "templates" / "task-state.md",
-                ROOT / "templates" / "agent-base" / ".automation" / "templates" / "task-state.md",
-            ),
-            (
-                ROOT / "components" / "agent-core" / "opencode.json",
-                ROOT / "templates" / "agent-base" / "opencode.json",
-            ),
-        ])
-        for source, generated in pairs:
-            self.assertEqual(source.read_bytes(), generated.read_bytes(), source.as_posix())
-
-
 class ConfiguredAgentModelTest(unittest.TestCase):
     def agent(self, text: str) -> Path:
         root = Path(tempfile.mkdtemp())

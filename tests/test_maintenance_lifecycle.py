@@ -1595,32 +1595,5 @@ class MaintenanceLifecycleTest(unittest.TestCase):
         self.assertNotIn("security-reviewer: allow", agent)
         self.assertNotIn('"just agent::work-unit-state-set *": allow', agent)
 
-    def test_generated_maintenance_surface_matches_canonical(self) -> None:
-        canonical = ROOT / "components" / "agent-core"
-        for template in (
-            "agent-base",
-            "agent-python",
-            "agent-rust",
-            "agent-nix",
-            "agent-cpp-cmake",
-            "agent-typescript-node",
-        ):
-            generated = ROOT / "templates" / template
-            for relative in (
-                ".automation/bin/maintenance_lifecycle.py",
-                ".automation/just/automation.just",
-                ".opencode/agents/build.md",
-                ".opencode/agents/maintenance-orchestrator.md",
-                ".opencode/commands/maintenance-run.md",
-                ".opencode/skills/maintenance-orchestration/SKILL.md",
-                "opencode.json",
-            ):
-                self.assertEqual(
-                    (generated / relative).read_bytes(),
-                    (canonical / relative).read_bytes(),
-                    f"{template}: {relative}",
-                )
-
-
 if __name__ == "__main__":
     unittest.main()

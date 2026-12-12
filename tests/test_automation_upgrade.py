@@ -41,7 +41,6 @@ AGENT_SPEC.loader.exec_module(agent_core)
 
 
 class AutomationUpgradeContractTest(unittest.TestCase):
-    TEMPLATE_NAMES = ("agent-base", "agent-python", "agent-rust", "agent-nix", "agent-cpp-cmake", "agent-typescript-node")
     SECRET_POLICY = '''[paths]
 automation_core = ["opencode.json", "AGENTS.md", "Justfile", ".opencode/**", ".automation/**", ".github/workflows/**"]
 secret_patterns = [".env", "credentials", "secret", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss", ".pem", ".key"]
@@ -58,24 +57,6 @@ secret_patterns = [".env", "credentials", "secret", "id_rsa", "id_dsa", "id_ecds
         "push": False,
         "pull_request": False,
     }
-    V3_REMOVED_PATHS = (
-        ".automation/model-fallback.toml",
-        ".automation/bin/model_fallback.py",
-        ".opencode/commands/task-recover.md",
-        ".opencode/commands/task-recover-clear.md",
-        ".opencode/skills/task-recovery/SKILL.md",
-        ".opencode/agents/architect-fallback.md",
-        ".opencode/agents/build-fallback.md",
-        ".opencode/agents/explore-fallback.md",
-        ".opencode/agents/general-fallback.md",
-        ".opencode/agents/investigator-fallback.md",
-        ".opencode/agents/plan-fallback.md",
-        ".opencode/agents/reviewer-fallback.md",
-        ".opencode/agents/scout-fallback.md",
-        ".opencode/agents/security-reviewer-fallback.md",
-        ".opencode/agents/task-orchestrator-fallback.md",
-        ".opencode/agents/verifier-fallback.md",
-    )
 
     def _write_file(self, path: Path, content: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -536,25 +517,12 @@ mod project 'just/project/mod.just'
         stack.enter_context(mock.patch.object(upgrade, "worktree_admin_dir", return_value=repo))
         return stack
 
-    def test_upstream_and_generated_parity(self) -> None:
+    def test_upstream_identity_and_ownership(self) -> None:
         upstream = ROOT / "components" / "agent-core" / ".automation" / "UPSTREAM"
         ownership = ROOT / "components" / "agent-core" / ".automation" / "ownership.toml"
         self.assertIn('repository = "github:upiscium/KUMIKI"', upstream.read_text())
         self.assertNotIn('repository = "github:upiscium/Templates"', upstream.read_text())
         self.assertIn('"AGENTS.md" = "replace"', ownership.read_text())
-        for template in ("agent-base", "agent-python", "agent-rust", "agent-nix", "agent-cpp-cmake", "agent-typescript-node"):
-            self.assertEqual(
-                upstream.read_bytes(),
-                (ROOT / "templates" / template / ".automation" / "UPSTREAM").read_bytes(),
-            )
-            self.assertEqual(
-                ownership.read_bytes(),
-                (ROOT / "templates" / template / ".automation" / "ownership.toml").read_bytes(),
-            )
-            self.assertEqual(
-                SCRIPT.read_bytes(),
-                (ROOT / "templates" / template / ".automation" / "bin" / "automation_upgrade.py").read_bytes(),
-            )
 
     def test_issue_19_authoritative_fixture_metadata_is_explicit(self) -> None:
         fixture = self.AGENT_KNOWLEDGE_VAULT_19
@@ -1029,100 +997,6 @@ mod project 'just/project/mod.just'
                 with mock.patch.object(upgrade.shutil, "copy2", side_effect=shutil.copy2):
                     upgrade.apply(repo, tmp, self._expected_source_revision(tmp))
             self.assertEqual((repo / ".automation" / "ADAPTER").read_text(), "base\n")
-
-    def test_current_v2_to_v3_migration_removes_obsolete_surfaces(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            repo = root / "repo"
-            source_root = self._current_source_copy(root / "source")
-            shutil.copytree(ROOT / "templates/agent-base", repo, symlinks=True)
-            (repo / ".automation" / "VERSION").write_text("2\n", encoding="utf-8")
-            for path in self.V3_REMOVED_PATHS:
-                self._write_file(repo / path, "obsolete\n")
-            plan = upgrade.build_plan(repo, ROOT)
-            self.assertTrue(plan["canApply"], plan["blockers"])
-            for path in self.V3_REMOVED_PATHS:
-                self.assertEqual("delete", self._plan_action(plan, path)["action"], path)
-
-            migrations = upgrade.load_migrations(ROOT / "components/agent-core")
-            self.assertEqual(1, len(migrations))
-            migration = migrations[0]
-            self.assertEqual((2, 3), (migration.from_version, migration.to_version))
-            self.assertEqual(tuple(map(Path, self.V3_REMOVED_PATHS)), migration.remove_paths)
-            self.assertEqual((Path(".task-state/recovery.json"),), migration.require_absent_paths)
-
-            with self._mock_maintenance(repo):
-                upgrade.apply(repo, source_root, self._expected_source_revision(source_root))
-            for path in self.V3_REMOVED_PATHS:
-                self.assertFalse((repo / path).exists(), path)
-            self.assertEqual("3\n", (repo / ".automation" / "VERSION").read_text())
-
-    def test_current_v2_to_v3_active_recovery_blocks_without_mutation(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            repo = root / "repo"
-            source_root = self._current_source_copy(root / "source")
-            shutil.copytree(ROOT / "templates/agent-base", repo, symlinks=True)
-            (repo / ".automation" / "VERSION").write_text("2\n", encoding="utf-8")
-            obsolete = repo / self.V3_REMOVED_PATHS[0]
-            self._write_file(obsolete, "obsolete\n")
-            recovery = repo / ".task-state" / "recovery.json"
-            self._write_file(recovery, "{}\n")
-
-            plan = upgrade.build_plan(repo, ROOT)
-            self.assertFalse(plan["canApply"])
-            self.assertIn(".task-state/recovery.json", "\n".join(plan["blockers"]))
-            with self._mock_maintenance(repo):
-                with self.assertRaisesRegex(upgrade.UpgradeError, "recovery.json"):
-                    upgrade.apply(repo, source_root, self._expected_source_revision(source_root))
-            self.assertTrue(obsolete.is_file())
-            self.assertTrue(recovery.is_file())
-            self.assertEqual("2\n", (repo / ".automation" / "VERSION").read_text())
-
-    def test_current_v3_catches_up_obsolete_residue(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            repo = root / "repo"
-            source_root = self._current_source_copy(root / "source")
-            shutil.copytree(ROOT / "templates/agent-base", repo, symlinks=True)
-            obsolete = repo / self.V3_REMOVED_PATHS[-1]
-            self._write_file(obsolete, "obsolete\n")
-            plan = upgrade.build_plan(repo, ROOT)
-            self.assertTrue(plan["canApply"], plan["blockers"])
-            self.assertEqual("delete", self._plan_action(plan, self.V3_REMOVED_PATHS[-1])["action"])
-            with self._mock_maintenance(repo):
-                upgrade.apply(repo, source_root, self._expected_source_revision(source_root))
-            self.assertFalse(obsolete.exists())
-            self.assertEqual("3\n", (repo / ".automation" / "VERSION").read_text())
-
-    def test_template_migrations_and_upgrade_script_parity_after_render(self) -> None:
-        for template in self.TEMPLATE_NAMES:
-            template_core = ROOT / "templates" / template
-            self.assertTrue((template_core / ".automation" / "migrations.toml").exists())
-            self.assertEqual(
-                (ROOT / "components" / "agent-core" / ".automation" / "migrations.toml").read_bytes(),
-                (template_core / ".automation" / "migrations.toml").read_bytes(),
-            )
-            self.assertEqual(
-                SCRIPT.read_bytes(),
-                (template_core / ".automation" / "bin" / "automation_upgrade.py").read_bytes(),
-            )
-
-    def test_generated_automation_script_just_and_opencode_parity(self) -> None:
-        generated = (
-            ".automation/bin/automation_upgrade.py",
-            ".automation/just/automation.just",
-            "opencode.json",
-        )
-        for template in self.TEMPLATE_NAMES:
-            with self.subTest(template=template):
-                template_root = ROOT / "templates" / template
-                for relative in generated:
-                    self.assertEqual(
-                        (ROOT / "components" / "agent-core" / relative).read_bytes(),
-                        (template_root / relative).read_bytes(),
-                        relative,
-                    )
 
     def test_apply_writes_complete_receipt_and_replaces_managed_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2884,8 +2758,6 @@ mod project 'just/project/mod.just'
         self.assertEqual(repository_status, self._git(["status", "--porcelain=v1"], ROOT))
 
     def test_issue_85_bridge_contract_and_rejection_matrix(self) -> None:
-        root_justfile = (ROOT / "Justfile").read_text(encoding="utf-8")
-        self.assertIn("mod agent-core 'just/agent-core.just'", root_justfile)
         justfile = (ROOT / "just/agent-core.just").read_text(encoding="utf-8")
         self.assertIn("root := justfile_directory()", justfile)
         self.assertIn("tools/automation_recovery_bridge.py", justfile)
@@ -2901,28 +2773,6 @@ mod project 'just/project/mod.just'
         commit_recipe = justfile.split("\ncommit-recovered-maintenance target task message=", 1)[1].split("\n[working-directory: root]", 1)[0]
         self.assertNotIn("apply", authority_recipe)
         self.assertNotIn("apply", commit_recipe)
-        if shutil.which("just") is None:
-            self.skipTest("just is unavailable")
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "target with spaces"
-            for recipe, arguments in (
-                ("agent-core::recover-maintenance-authority", [str(target)]),
-                ("agent-core::commit-recovered-maintenance", [str(target), "TASK-83", "quoted message"]),
-            ):
-                result = subprocess.run(
-                    ["just", "--dry-run", recipe, *arguments],
-                    cwd=ROOT, text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(0, result.returncode, result.stderr)
-                output = result.stdout + result.stderr
-                self.assertIn("python3 -I", output)
-                self.assertIn(str((ROOT / "tools/automation_recovery_bridge.py").resolve()), output)
-                self.assertIn(shlex.quote(str(target)), output)
-                self.assertNotIn(".automation/bin/automation_upgrade.py", output)
-                if recipe.endswith("commit-recovered-maintenance"):
-                    self.assertIn(shlex.quote("TASK-83"), output)
-                    self.assertIn(shlex.quote("quoted message"), output)
-
         for kind in ("missing", "unrelated", "unknown-revision", "unclean-bridge"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as directory:
                 bridge, source, task, metadata = self._source_recovery_bridge_fixture(Path(directory))

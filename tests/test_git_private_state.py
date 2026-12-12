@@ -184,16 +184,6 @@ class GitPrivateStateTest(unittest.TestCase):
             )
             self.assertFalse((common / "agent-core").exists())
 
-    def test_generated_private_state_files_match_canonical_source(self) -> None:
-        source = (ROOT / "components/agent-core/.automation/bin/git_private_state.py").read_bytes()
-        generated = sorted(
-            ROOT.glob("templates/agent-*/.automation/bin/git_private_state.py")
-        )
-        self.assertEqual(6, len(generated))
-        for path in generated:
-            with self.subTest(path=path):
-                self.assertEqual(source, path.read_bytes())
-
     def test_legacy_schema_versions_reject_boolean_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

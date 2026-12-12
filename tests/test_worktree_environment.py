@@ -41,17 +41,6 @@ class WorktreeEnvironmentTest(unittest.TestCase):
             self.assertNotIn(str(main / ".venv" / "bin"), env["PATH"].split(os.pathsep))
             self.assertNotIn(str(task / ".venv" / "bin"), env["PATH"].split(os.pathsep))
 
-    def test_python_source_and_generated_environment_boundary_match(self) -> None:
-        self.assertEqual(
-            SCRIPT.read_bytes(),
-            (ROOT / "templates" / "agent-python" / "just" / "project" / "environment.py").read_bytes(),
-        )
-        for relative in ("mod.just", "python.just", "lockfiles.py"):
-            self.assertEqual(
-                (ROOT / "components" / "adapters" / "python" / "just" / "project" / relative).read_bytes(),
-                (ROOT / "templates" / "agent-python" / "just" / "project" / relative).read_bytes(),
-            )
-
     def test_other_adapters_do_not_export_cross_worktree_stateful_paths(self) -> None:
         rust_flake = (ROOT / "components" / "adapters" / "rust" / "flake.nix").read_text(encoding="utf-8")
         nix_flake = (ROOT / "components" / "adapters" / "nix" / "flake.nix").read_text(encoding="utf-8")

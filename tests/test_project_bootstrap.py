@@ -12,14 +12,6 @@ assert SPEC and SPEC.loader
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
 
-TEMPLATES = (
-    "agent-python",
-    "agent-rust",
-    "agent-nix",
-    "agent-cpp-cmake",
-    "agent-typescript-node",
-)
-
 
 class ProjectBootstrapTest(unittest.TestCase):
     def test_bootstrap_replaces_placeholder_and_is_idempotent(self) -> None:
@@ -48,19 +40,9 @@ class ProjectBootstrapTest(unittest.TestCase):
         with self.assertRaises(bootstrap.BootstrapError):
             bootstrap.normalize_name("---")
 
-    def test_generated_templates_expose_bootstrap_and_match_source_helper(self) -> None:
-        helper = SCRIPT.read_bytes()
-        for template in TEMPLATES:
-            generated = ROOT / "templates" / template
-            self.assertEqual(helper, (generated / ".automation" / "bin" / "project_bootstrap.py").read_bytes())
-            project_mod = (generated / "just" / "project" / "mod.just").read_text(encoding="utf-8")
-            self.assertIn("bootstrap name=''", project_mod)
-            self.assertIn("project_bootstrap.py", project_mod)
-
     def test_agent_base_explicitly_has_no_bootstrap_contract(self) -> None:
         source = ROOT / "components" / "adapters" / "base"
-        generated = ROOT / "templates" / "agent-base"
-        for root in (source, generated):
+        for root in (source,):
             project_mod = (root / "just" / "project" / "mod.just").read_text(
                 encoding="utf-8"
             )

@@ -11,8 +11,6 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.render_templates import check_template, load_manifest
-
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "components" / "adapters" / "typescript-node"
 HELPER = ADAPTER / "just" / "project" / "node.py"
@@ -21,7 +19,6 @@ assert SPEC and SPEC.loader
 node_adapter = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = node_adapter
 SPEC.loader.exec_module(node_adapter)
-
 
 class TypeScriptNodeAdapterTest(unittest.TestCase):
     def make_project(self, *, scripts: dict[str, str] | None = None) -> tuple[tempfile.TemporaryDirectory[str], Path]:
@@ -43,11 +40,6 @@ class TypeScriptNodeAdapterTest(unittest.TestCase):
         (root / "package.json").write_text(json.dumps(package), encoding="utf-8")
         (root / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
         return temporary, root
-
-    def test_manifest_and_generated_template_parity(self) -> None:
-        specs = load_manifest(ROOT)
-        self.assertEqual(specs["agent-typescript-node"].adapter, "typescript-node")
-        self.assertEqual(check_template(ROOT, specs["agent-typescript-node"]), [])
 
     def test_public_api_and_fixed_script_mapping(self) -> None:
         project = (ADAPTER / "just" / "project" / "mod.just").read_text(encoding="utf-8")
@@ -244,7 +236,6 @@ class TypeScriptNodeAdapterTest(unittest.TestCase):
         self.assertEqual(lock["lockfileVersion"], 3)
         self.assertNotIn("dependencies", package)
         self.assertNotIn("devDependencies", package)
-
 
 if __name__ == "__main__":
     unittest.main()

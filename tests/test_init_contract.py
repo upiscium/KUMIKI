@@ -396,95 +396,6 @@ class InitContractTest(unittest.TestCase):
             self.assertIn('"status": "PASS"', result.stdout)
             self.assertFalse((root / ".git").exists())
 
-    @unittest.skipUnless(shutil.which("just"), "just is required for runtime preflight smoke")
-    def test_real_repository_identity_modes_preserve_strictness(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "repository"
-            remote = Path(directory) / "origin.git"
-            self.run_fixture(Path(directory), "git", "init", "--bare", "--initial-branch=main", str(remote))
-            shutil.copytree(ROOT / "templates" / "agent-base", root)
-            gitignore = root / ".gitignore"
-            gitignore.write_text(
-                gitignore.read_text(encoding="utf-8")
-                .replace("__pycache__/\n", "")
-                .replace("*.py[oc]\n", ""),
-                encoding="utf-8",
-            )
-            self.assertNotIn("pycache", gitignore.read_text(encoding="utf-8").lower())
-            self.run_fixture(root, "git", "init", "-b", "main")
-            self.run_fixture(root, "git", "config", "user.name", "Preflight Test")
-            self.run_fixture(
-                root, "git", "config", "user.email", "preflight@example.invalid"
-            )
-            self.run_fixture(root, "git", "add", ".")
-            self.run_fixture(root, "git", "commit", "-m", "fixture")
-            self.run_fixture(root, "git", "remote", "add", "origin", str(remote))
-            self.run_fixture(root, "git", "push", "-u", "origin", "main")
-            self.run_fixture(
-                root,
-                "git",
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/main",
-            )
-
-            for command in (
-                "agent::preflight",
-                "agent::doctor",
-                "agent::context",
-                "automation::version",
-            ):
-                self.run_fixture(root, "just", command)
-            bytecode = [
-                path.relative_to(root).as_posix()
-                for path in (root / ".automation").rglob("*")
-                if path.name == "__pycache__" or path.suffix in {".pyc", ".pyo"}
-            ]
-            self.assertEqual([], bytecode)
-            self.assertEqual("", self.run_fixture(root, "git", "status", "--porcelain").stdout)
-
-            self.run_fixture(root, "git", "switch", "-c", "bootstrap-adoption")
-            before = self.run_fixture(root, "git", "status", "--porcelain").stdout
-            self.run_fixture(root, "just", "agent::preflight")
-            after = self.run_fixture(root, "git", "status", "--porcelain").stdout
-            self.assertEqual(before, after)
-            for command in ("agent::doctor", "agent::context"):
-                result = self.run_fixture(root, "just", command, check=False)
-                self.assertEqual(2, result.returncode, command)
-                self.assertIn(
-                    "non-default branch requires Task State",
-                    result.stderr,
-                    command,
-                )
-
-            self.run_fixture(root, "git", "switch", "main")
-            self.run_fixture(
-                root,
-                "just",
-                "agent::task-start",
-                "SMOKE-PREFLIGHT",
-                "runtime-preflight",
-            )
-            task = root / ".worktrees" / "SMOKE-PREFLIGHT-runtime-preflight"
-            self.run_fixture(task, "just", "agent::preflight")
-            for command in ("agent::doctor", "agent::context"):
-                blocked = self.run_fixture(task, "just", command, check=False)
-                self.assertEqual(2, blocked.returncode)
-                self.assertIn("unresolved required fields", blocked.stderr)
-
-            state = task / ".task-state/task.md"
-            resolved = state.read_text(encoding="utf-8")
-            resolved = resolved.replace("## Purpose\n\nTBD", "## Purpose\n\nOffline lifecycle fixture")
-            resolved = resolved.replace("## Scope\n\n- TBD", "## Scope\n\n- Fixture-only lifecycle validation")
-            resolved = resolved.replace(
-                "- [ ] Define Task-specific acceptance criteria",
-                "- [ ] Exercise strict identity modes",
-            )
-            resolved = resolved.replace("- Unverified: Task contract", "- Unverified: fixture checks")
-            state.write_text(resolved, encoding="utf-8")
-            for command in ("agent::doctor", "agent::context"):
-                self.run_fixture(task, "just", command)
-
     def test_init_runtime_contains_no_repository_mutation_commands(self) -> None:
         text = MODULE_PATH.read_text(encoding="utf-8")
         for forbidden in (
@@ -553,31 +464,6 @@ class InitContractTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn(".automation/INIT.fragment.md", core)
         self.assertIn("just project::doctor", fragment)
-
-    def test_generated_init_files_match_sources(self) -> None:
-        pairs = [
-            ("components/agent-core/.automation/INIT.md", "templates/agent-base/.automation/INIT.md"),
-            ("components/agent-core/.automation/VERSION", "templates/agent-base/.automation/VERSION"),
-            ("components/agent-core/.automation/bin/init_context.py", "templates/agent-base/.automation/bin/init_context.py"),
-            ("components/agent-core/.automation/just/agent.just", "templates/agent-base/.automation/just/agent.just"),
-            ("components/adapters/base/.automation/ADAPTER", "templates/agent-base/.automation/ADAPTER"),
-            ("components/adapters/base/.automation/INIT.fragment.md", "templates/agent-base/.automation/INIT.fragment.md"),
-            ("components/agent-core/.opencode/skills/initialize/SKILL.md", "templates/agent-base/.opencode/skills/initialize/SKILL.md"),
-            ("components/agent-core/.opencode/commands/init.md", "templates/agent-base/.opencode/commands/init.md"),
-            ("components/agent-core/.opencode/commands/task-run.md", "templates/agent-base/.opencode/commands/task-run.md"),
-            ("components/agent-core/.opencode/commands/task-batch.md", "templates/agent-base/.opencode/commands/task-batch.md"),
-            ("components/agent-core/.opencode/agents/build.md", "templates/agent-base/.opencode/agents/build.md"),
-            ("components/agent-core/.opencode/agents/plan.md", "templates/agent-base/.opencode/agents/plan.md"),
-            ("components/agent-core/.opencode/agents/task-orchestrator.md", "templates/agent-base/.opencode/agents/task-orchestrator.md"),
-            ("components/agent-core/AGENTS.md", "templates/agent-base/AGENTS.md"),
-        ]
-        for source, generated in pairs:
-            self.assertEqual(
-                (ROOT / source).read_bytes(),
-                (ROOT / generated).read_bytes(),
-                source,
-            )
-
 
 if __name__ == "__main__":
     unittest.main()

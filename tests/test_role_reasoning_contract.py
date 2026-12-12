@@ -6,14 +6,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_AGENTS = ROOT / "components" / "agent-core" / ".opencode" / "agents"
-TEMPLATES = (
-    "agent-base",
-    "agent-python",
-    "agent-rust",
-    "agent-nix",
-    "agent-cpp-cmake",
-    "agent-typescript-node",
-)
 ROLES = {
     "build",
     "plan",
@@ -56,15 +48,6 @@ class RoleReasoningContractTest(unittest.TestCase):
                 metadata = frontmatter(CORE_AGENTS / f"{role}.md")
                 self.assertNotRegex(metadata, r"(?m)^model:")
                 self.assertNotRegex(metadata, r"(?m)^reasoningEffort:")
-
-    def test_generated_templates_match_all_role_sources_byte_for_byte(self) -> None:
-        for template in TEMPLATES:
-            generated_agents = ROOT / "templates" / template / ".opencode" / "agents"
-            for role in sorted(ROLES):
-                source = CORE_AGENTS / f"{role}.md"
-                generated = generated_agents / f"{role}.md"
-                self.assertEqual(source.read_bytes(), generated.read_bytes(), f"{template}:{role}")
-
 
 if __name__ == "__main__":
     unittest.main()
