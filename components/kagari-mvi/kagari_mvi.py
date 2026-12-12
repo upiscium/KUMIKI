@@ -428,7 +428,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     register = sub.add_parser("register", help="add OWNER/REPO to the host's target list and create its labels")
     register.add_argument("target", metavar="OWNER/REPO")
     register.add_argument("--allow-actor", action="append", help="login allowed to approve (default: OWNER)")
-    register.add_argument("--workers", type=int, help="work-once processes started at once for it (1..%d, default 1)" % consts.MAX_WORKERS)
+    register.add_argument("--workers", type=int, help="work-once processes started at once for it (1..%d, default 1)" % consts.MAX_WORKERS); register.add_argument("--plan-issue", type=int, action="append", help="plan Issue of the row (repeat, 1-5); `plan=` in the list")  # noqa: E702
     ledger.add_parsers(sub)
     sub.add_parser("unregister", help="remove OWNER/REPO from the target list only").add_argument("target")
     sub.add_parser("api-serve", help="serve the read-only API (GET and HEAD) on the bind in %s (ADR-0014)" % api.CONFIG)
@@ -461,7 +461,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "uninstall": lambda: host.uninstall(args.purge), "repair": host.repair}[args.command]()
         if args.command == "register":
             run = targets.runner_as_service_user()
-            return targets.register(args.target, args.allow_actor, run=run, workers=args.workers,
+            return targets.register(args.target, args.allow_actor, run=run, workers=args.workers, plans=args.plan_issue,
                                     ensure_labels=lambda: Worker(args.target, run=run).ensure_labels())
         if args.command == "ledger":
             if os.geteuid() == 0:  # as for register: the ledger is kagari-runner's
