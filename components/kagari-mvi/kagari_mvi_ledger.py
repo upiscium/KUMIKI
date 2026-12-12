@@ -42,6 +42,13 @@ def protected_path(path: str) -> bool:
                             or any(parts[i:i + 2] == [".github", "workflows"] for i in range(len(parts))))
 
 
+def declared_path(path: str, declared: Sequence[str]) -> bool:
+    """Is `path` one of the protected paths this run's Issue declared (a trailing `/` entry covers what is below)?"""
+    if not path or ".." in path.split("/"):
+        return False
+    return any(path == d or (d.endswith("/") and path.startswith(d) and len(path) > len(d)) for d in declared)
+
+
 def path_matches(path: str, pattern: str) -> bool:
     """fnmatch per path segment: a `*` never matches across a `/`."""
     left, right = path.split("/"), pattern.split("/")
@@ -78,6 +85,17 @@ def load(path: str) -> List[Grant]:
     except FileNotFoundError:
         return []
     return [g for g in data.get("grants", []) if isinstance(g, dict)] if isinstance(data, dict) else []
+
+
+def load_protected(path: str) -> List[str]:
+    """The absolute protected paths the Issue declared (snapshot key `protected`); none in an older snapshot."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    found = data.get("protected") if isinstance(data, dict) else None
+    return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
 
 
 def create_private(path: str, mode: int, text: str = "") -> None:
@@ -149,13 +167,15 @@ def matches(grant: Grant, tool: str, tool_input: Dict[str, Any]) -> bool:
 
 
 def decide(grants: List[Grant], tool: str, tool_input: Dict[str, Any],
-           now: datetime.datetime) -> Tuple[Optional[str], Optional[Grant], str]:
+           now: datetime.datetime, protected: Sequence[str] = ()) -> Tuple[Optional[str], Optional[Grant], str]:
     """("allow", grant, why) | ("deny", None, why) | (None, None, ""): the last leaves it to Claude.
 
     A DENIED_COMMANDS operation is denied whatever a grant says: Claude's `permissions.deny` has it too, and
     whether a hook allow could beat that rule is not yet checked on a real Claude Code (#527). The same goes for an
-    Edit/Write of a protected file (`permissions.deny` guards it): denied whatever a grant says."""
-    if tool in ("Edit", "Write") and protected_path(str(tool_input.get("file_path", ""))):
+    Edit/Write of a protected file (`permissions.deny` guards it): denied whatever a grant says,
+    except a path the Issue declared (`protected`, absolute): that is left to Claude and the grants (#638)."""
+    path = str(tool_input.get("file_path", ""))
+    if tool in ("Edit", "Write") and protected_path(path) and not declared_path(path, protected):
         return "deny", None, "this file is protected; a ledger grant cannot allow editing it"
     if tool == "Bash":
         found = shell.command_denied(str(tool_input.get("command", "")))
@@ -174,7 +194,7 @@ def hook(grants_path: str, audit_path: str, stdin: str,
         now = now or utcnow()
         event = json.loads(stdin)
         tool, tool_input = str(event.get("tool_name", "")), event.get("tool_input") or {}
-        decision, grant, why = decide(load(grants_path), tool, tool_input, now)
+        decision, grant, why = decide(load(grants_path), tool, tool_input, now, load_protected(grants_path))
         if decision is None:
             return "", 0
         with open(audit_path, "a", encoding="utf-8") as handle:
