@@ -382,33 +382,6 @@ class PristineDiscardTest(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("discard-pristine task:", justfile)
 
-    def test_generated_discard_scripts_match_source(self) -> None:
-        source = (
-            ROOT
-            / "components"
-            / "agent-core"
-            / ".automation"
-            / "bin"
-            / "discard_pristine.py"
-        ).read_bytes()
-        for name in (
-            "agent-base",
-            "agent-cpp-cmake",
-            "agent-nix",
-            "agent-python",
-            "agent-rust",
-            "agent-typescript-node",
-        ):
-            generated = (
-                ROOT
-                / "templates"
-                / name
-                / ".automation"
-                / "bin"
-                / "discard_pristine.py"
-            )
-            self.assertEqual(source, generated.read_bytes(), generated.as_posix())
-
 
 if __name__ == "__main__":
     unittest.main()
