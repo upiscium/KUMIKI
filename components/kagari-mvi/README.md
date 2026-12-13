@@ -260,6 +260,8 @@ NixOS では、命令的な `install` は使いません（`/etc` と systemd �
 ```
 
 - 命令的な `install` との違いは、パスだけです。checkout（`/opt/kagari/kumiki`）の代わりに flake の store path の KUMIKI、`/usr/bin/python3` の代わりに nixpkgs の python3 を使います。`gh` は `environment.systemPackages` にも入れます（`services.kagari-mvi.ghPackage`、既定 `pkgs.gh`。unit の `PATH` と同じパッケージで、別の `gh` に差し替えられます。手でのログインに要ります）。unit の `PATH` に `git`・`gh`・`python3` と `/run/wrappers/bin`（`sudo`）・`/run/current-system/sw/bin`（`claude`）を足します。
+- `nixos-rebuild switch` は、実行中の周期（`kagari-mvi.service`）を止めません。この unit の `[Unit]` に `X-RestartIfChanged=false` を足してあるためです（`kagari-mvi.timer` と `kagari-mvi-api.service` は、これまでどおり switch で起動し直します）。新しい KUMIKI は、次の周期から使われます。命令的な `install` の unit は変わりません。
+- `kagari-agent` の Claude は、ログインシェル（`sh -lc`）で動くので、unit の `PATH` の `python3` が見えません。そのため module は `services.kagari-mvi.agentPackages`（既定 `[ pkgs.python3 ]`）を `environment.systemPackages` に入れます。
 - 受領書（`/var/lib/kagari-mvi/receipt.json`）・`reinstall`・`uninstall` は使いません。宣言的な設定が正本です。`/etc/kagari-mvi/nixos-module` が目印で、あるとき `status` は、その旨を表示し、受領書が無いことを失敗にしません（対象・N・API・資格情報は、これまでどおり表示します）。
 - 更新は、flake の input を更新して `nixos-rebuild switch` です。module を外して `switch` すれば、導入したものは無くなります（`/srv/kagari` の中身とユーザーの home は、手で消してください）。
 - **module は作らない**もの（手で行います。`nixos-rebuild` の後。`gh` のコマンドは module が入れますが、ログインは作りません。`claude` は入れません）：
