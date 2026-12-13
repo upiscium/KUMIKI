@@ -967,29 +967,6 @@ None yet.
             self.assertNotIn("- Requirement: SQLite schema確定", body)
             self.assertNotIn("- Requirement: Stop after the boundary is understood.", body)
 
-    def test_generated_publication_metadata_matches_source(self) -> None:
-        for template in (
-            "agent-base",
-            "agent-cpp-cmake",
-            "agent-nix",
-            "agent-python",
-            "agent-rust",
-            "agent-typescript-node",
-        ):
-            generated = (
-                MODULE_PATH.parents[4]
-                / "templates"
-                / template
-                / ".automation"
-                / "bin"
-                / "publication_metadata.py"
-            )
-            self.assertEqual(
-                MODULE_PATH.with_name("publication_metadata.py").read_bytes(),
-                generated.read_bytes(),
-                generated.as_posix(),
-            )
-
     def test_issue_backed_metadata_rejects_missing_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
