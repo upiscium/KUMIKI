@@ -514,11 +514,15 @@ def run(root: Path, shard: int, *, requirements_only: bool) -> list[str]:
     return [key + "=" + value for key, value in verified]
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard", type=int, required=True)
     parser.add_argument("--requirements-only", action="store_true")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         root = Path(__file__).resolve().parents[1]
         lines = run(root, args.shard, requirements_only=args.requirements_only)
