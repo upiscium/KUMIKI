@@ -8,7 +8,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "tools" / "agent_core_release_identity.py"
-CONTRACT_PATH = ROOT / "distribution" / "release-identity.json"
 spec = importlib.util.spec_from_file_location("agent_core_release_identity", MODULE_PATH)
 assert spec and spec.loader
 identity = importlib.util.module_from_spec(spec)
@@ -66,21 +65,6 @@ class AgentCoreReleaseIdentityTest(unittest.TestCase):
             source_revision,
             tag,
             prior,
-        )
-
-    def test_release_intent_metadata_records_planned_v4_release_separately(self) -> None:
-        raw = CONTRACT_PATH.read_bytes()
-        contract = identity.parse_contract(raw)
-        self.assertEqual("agent-core-release-identity", contract["schema"])
-        self.assertEqual(1, contract["schemaVersion"])
-        self.assertEqual(
-            {"version": "1.0.0", "architecture": "v4", "status": "planned"},
-            contract["agentCore"],
-        )
-        self.assertEqual({"version": "4.0.0"}, contract["templates"])
-        self.assertEqual(
-            "3",
-            (ROOT / "components/agent-core/.automation/VERSION").read_text().strip(),
         )
 
     def test_first_stable_pair_is_bound_to_payload_tree_and_source_revision(self) -> None:

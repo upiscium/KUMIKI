@@ -221,7 +221,7 @@ class ContractShardProofTest(unittest.TestCase):
             self.assertEqual(reports[0], sharding.read_report(receipt))
 
     def test_unreviewed_skip_is_not_an_allowed_ci_skip(self) -> None:
-        self.assertEqual(8, len(sharding.KNOWN_CI_SKIP_IDS))
+        self.assertEqual(2, len(sharding.KNOWN_CI_SKIP_IDS))
         allowed = next(iter(sharding.KNOWN_CI_SKIP_IDS))
         self.assertEqual([], sharding.unexpected_skip_ids([allowed]))
         self.assertEqual(

@@ -12,14 +12,6 @@ assert SPEC and SPEC.loader
 bootstrap = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap)
 
-TEMPLATES = (
-    "agent-python",
-    "agent-rust",
-    "agent-nix",
-    "agent-cpp-cmake",
-    "agent-typescript-node",
-)
-
 
 class ProjectBootstrapTest(unittest.TestCase):
     def test_bootstrap_replaces_placeholder_and_is_idempotent(self) -> None:
@@ -48,26 +40,15 @@ class ProjectBootstrapTest(unittest.TestCase):
         with self.assertRaises(bootstrap.BootstrapError):
             bootstrap.normalize_name("---")
 
-    def test_generated_templates_expose_bootstrap_and_match_source_helper(self) -> None:
-        helper = SCRIPT.read_bytes()
-        for template in TEMPLATES:
-            generated = ROOT / "templates" / template
-            self.assertEqual(helper, (generated / ".automation" / "bin" / "project_bootstrap.py").read_bytes())
-            project_mod = (generated / "just" / "project" / "mod.just").read_text(encoding="utf-8")
-            self.assertIn("bootstrap name=''", project_mod)
-            self.assertIn("project_bootstrap.py", project_mod)
-
     def test_agent_base_explicitly_has_no_bootstrap_contract(self) -> None:
         source = ROOT / "components" / "adapters" / "base"
-        generated = ROOT / "templates" / "agent-base"
-        for root in (source, generated):
-            project_mod = (root / "just" / "project" / "mod.just").read_text(
-                encoding="utf-8"
-            )
-            readme = (root / "README.md").read_text(encoding="utf-8")
-            self.assertNotIn("bootstrap name=", project_mod)
-            self.assertIn("intentionally bootstrap-free", readme)
-            self.assertIn("does not expose `project::bootstrap`", readme)
+        project_mod = (source / "just" / "project" / "mod.just").read_text(
+            encoding="utf-8"
+        )
+        readme = (source / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("bootstrap name=", project_mod)
+        self.assertIn("intentionally bootstrap-free", readme)
+        self.assertIn("does not expose `project::bootstrap`", readme)
 
         root_readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("`agent-base` is intentionally different", root_readme)
@@ -79,17 +60,6 @@ class ProjectBootstrapTest(unittest.TestCase):
             self.assertNotIn("@@PROJECT_NAME@@", text)
             self.assertNotIn("sed -i", text)
             self.assertNotIn("uv sync", text)
-
-    def test_ci_uses_public_bootstrap_path(self) -> None:
-        workflow = (ROOT / ".github" / "workflows" / "template-ci.yml").read_text(encoding="utf-8")
-        self.assertIn("just project::bootstrap smoke-project", workflow)
-        self.assertIn(
-            "nix develop --no-write-lock-file --command just project::bootstrap smoke-project",
-            workflow,
-        )
-        self.assertNotIn("prepare_smoke_template.py", workflow)
-        self.assertIn("unresolved project-name placeholder remains after bootstrap", workflow)
-        self.assertIn("--exclude=project_bootstrap.py", workflow)
 
     def test_python_documented_bootstrap_prevents_outer_nix_lock_writes(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

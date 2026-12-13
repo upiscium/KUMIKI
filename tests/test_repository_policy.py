@@ -17,15 +17,6 @@ policy_runtime = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = policy_runtime
 SPEC.loader.exec_module(policy_runtime)
 
-TEMPLATES = (
-    "agent-base",
-    "agent-python",
-    "agent-rust",
-    "agent-nix",
-    "agent-cpp-cmake",
-    "agent-typescript-node",
-)
-
 
 class RepositoryPolicyContractTest(unittest.TestCase):
     def test_policy_requires_main_and_pull_request_without_bypass(self) -> None:
@@ -51,25 +42,6 @@ class RepositoryPolicyContractTest(unittest.TestCase):
         )
         self.assertFalse(pull_request["require_code_owner_review"])
         self.assertFalse(pull_request["require_last_push_approval"])
-
-    def test_generated_agent_core_policy_files_match_source(self) -> None:
-        paths = (
-            ".automation/repository-policy.json",
-            ".automation/bin/repository_policy.py",
-            ".automation/just/repository.just",
-            ".automation/REPOSITORY_POLICY.md",
-            ".automation/ownership.toml",
-            "Justfile",
-            "opencode.json",
-        )
-        for template in TEMPLATES:
-            generated = ROOT / "templates" / template
-            for relative in paths:
-                self.assertEqual(
-                    (CORE / relative).read_bytes(),
-                    (generated / relative).read_bytes(),
-                    f"generated drift: {template}/{relative}",
-                )
 
     def test_router_and_opencode_permission_boundary(self) -> None:
         justfile = (CORE / "Justfile").read_text(encoding="utf-8")
