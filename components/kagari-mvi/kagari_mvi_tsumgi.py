@@ -12,9 +12,9 @@ import math
 import os
 from typing import Any, Callable, Dict, Optional
 
-TSUMGI_URL, TSUMGI_MODEL = "https://tsumgi.arc.upiscium.dev/v1", "qwen3.6-35b-a3b"
-INPUT_TOKEN_LIMIT = 10_240  # TSUMGI's effective_limits.input_tokens for the model
-MAX_OUTPUT_TOKENS = 2_048
+TSUMGI_URL, TSUMGI_MODEL = "https://tsumgi.arc.upiscium.dev/v1", "qwen3.8-flash-next-coder"
+INPUT_TOKEN_LIMIT = 131_072  # TSUMGI's effective_limits.input_tokens for the model
+MAX_OUTPUT_TOKENS = 8_192
 
 
 def _setting(name: str, default: str, low: float, high: float) -> float:

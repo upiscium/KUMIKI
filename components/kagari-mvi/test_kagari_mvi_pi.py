@@ -130,14 +130,69 @@ class ArgvTest(unittest.TestCase):  # AC3
         self.assertNotIn("--agent-dir", argv)  # Pi 1.6.0 rejects it (Unknown option)
         self.assertEqual(argv[argv.index("-e") + 1], "/d/ext.mjs")
         self.assertEqual(argv[argv.index("--tools") + 1], "read,bash,edit,write")
-        self.assertEqual(argv[argv.index("--model") + 1], "qwen3.6-35b-a3b")
+        self.assertEqual(argv[argv.index("--model") + 1], "qwen3.8-flash-next-coder")
         self.assertEqual(argv.count("-e"), 1)  # only KAGARI's own extension
 
-    def test_the_context_is_within_tsumgi_limit(self):
-        self.assertEqual(pi.models_json()["providers"]["tsumgi"]["models"][0]["contextWindow"], 10240)
+    def test_the_constants_and_models_json_use_the_new_model(self):  # AC3
+        import kagari_mvi_tsumgi as ts
+        self.assertEqual((ts.TSUMGI_MODEL, ts.INPUT_TOKEN_LIMIT, ts.MAX_OUTPUT_TOKENS),
+                         ("qwen3.8-flash-next-coder", 131072, 8192))
+        model = pi.models_json()["providers"]["tsumgi"]["models"][0]
+        self.assertEqual((model["id"], model["contextWindow"], model["maxTokens"]),
+                         (ts.TSUMGI_MODEL, 131072, 8192))
+
+    def test_compaction_reserve_is_between_the_output_limit_and_the_window(self):  # AC4
+        import kagari_mvi_tsumgi as ts
         compaction = pi.settings_json()["compaction"]
-        self.assertLess(compaction["reserveTokens"], 10240)
-        self.assertLess(compaction["keepRecentTokens"], compaction["reserveTokens"])
+        self.assertGreaterEqual(compaction["reserveTokens"], ts.MAX_OUTPUT_TOKENS)
+        self.assertLess(compaction["reserveTokens"], ts.INPUT_TOKEN_LIMIT)
+        self.assertLess(compaction["keepRecentTokens"], ts.INPUT_TOKEN_LIMIT - compaction["reserveTokens"])
+
+
+class DirsTest(unittest.TestCase):  # AC1, AC2
+    def test_guard_dir_is_read_only_and_agent_dir_is_writable_and_both_are_removed(self):
+        steps = pi.PiSteps()
+        with tempfile.TemporaryDirectory() as tmp:
+            guard, agent = os.path.join(tmp, "w.pi-guard"), os.path.join(tmp, "w.pi-agent")
+            steps.write_guard_dir(guard, "RULES", "/g", "/a", "/w")
+            steps.write_agent_dir(agent)
+            self.assertEqual(sorted(os.listdir(guard)), ["SYSTEM.md", "kagari-guard.mjs"])
+            self.assertEqual(os.stat(guard).st_mode & 0o777, 0o555)
+            for name in os.listdir(guard):
+                self.assertEqual(os.stat(os.path.join(guard, name)).st_mode & 0o777, 0o444)
+            self.assertEqual(sorted(os.listdir(agent)), ["models.json", "settings.json"])
+            self.assertEqual(os.stat(agent).st_mode & 0o770, 0o770)
+            argv = pi.pi_argv("pi", os.path.join(guard, "kagari-guard.mjs"), agent, os.path.join(guard, "SYSTEM.md"), "p")
+            self.assertEqual(argv[1], "PI_CODING_AGENT_DIR=" + agent)
+            self.assertEqual(os.path.dirname(argv[argv.index("-e") + 1]), guard)
+            self.assertEqual(os.path.dirname(argv[argv.index("--system-prompt") + 1]), guard)
+            for path in (guard, agent):
+                steps.remove_agent_dir(path)
+                self.assertFalse(os.path.lexists(path))
+
+    def test_a_run_uses_both_dirs_and_removes_them(self):
+        seen = {}
+
+        class Run(RunTest):
+            pass
+        test = Run()
+        orig = pi.PiSteps.launch_pi
+
+        def spy(self, workdir, worktree, number, argv, audit, sent):
+            ext, agent = argv[argv.index("-e") + 1], argv[1].split("=", 1)[1]
+            seen.update(ext=ext, agent=agent, guard_exists=os.path.isdir(os.path.dirname(ext)),
+                        agent_exists=os.path.isdir(agent), prompt=argv[argv.index("--system-prompt") + 1])
+            return orig(self, workdir, worktree, number, argv, audit, sent)
+        pi.PiSteps.launch_pi = spy
+        try:
+            test.run_issue(PI_BODY % 7)
+        finally:
+            pi.PiSteps.launch_pi = orig
+        self.assertTrue(seen["guard_exists"] and seen["agent_exists"])
+        self.assertNotEqual(os.path.dirname(seen["ext"]), seen["agent"])
+        self.assertEqual(os.path.dirname(seen["prompt"]), os.path.dirname(seen["ext"]))
+        self.assertFalse(os.path.lexists(seen["agent"]))
+        self.assertFalse(os.path.lexists(os.path.dirname(seen["ext"])))
 
 
 class RunTest(unittest.TestCase):
