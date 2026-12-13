@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from kagari_mvi_classify import classify
 from kagari_mvi_cleanup import CleanupSteps
+from kagari_mvi_diff import pr_diff
 from kagari_mvi_exec import SAFE_GIT, AgentSteps, Blocked, CommandError, Runner, UsageLimit, subprocess_runner
 from kagari_mvi_host import RUNNER, Host
 from kagari_mvi_issue import (acceptance_criteria, allowed_protected, delegation, missing_placement,
@@ -95,9 +96,6 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps):
         if (done.get("pullRequest") or {}).get("isDraft") is not False:
             raise ValueError("GraphQL did not mark the PR ready: %s" % out.strip())
 
-    def api_text(self, path: str, accept: str) -> str:
-        return self.run(["gh", "api", "--method", "GET", "-H", "Accept: " + accept, path])
-
     def api_pages(self, path: str) -> List[Dict[str, Any]]:
         """GET every page of a list endpoint (manual paging, no --paginate)."""
         items: List[Dict[str, Any]] = []
@@ -169,8 +167,7 @@ class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps):
                 raise Blocked("The Issue's decision sections have lines that are not one-line bullets.")
             pr = self.api("GET", self.repo_path("/pulls/%d" % pr["number"]))
             head = pr["head"]["sha"]
-            diff = self.api_text(self.repo_path("/pulls/%d" % pr["number"]),
-                                 "application/vnd.github.diff")
+            diff = pr_diff(self.run, os.path.join(workdir, "repos", self.slug), pr["base"]["sha"], head)
             test_report = self.runner_test_report(pr["number"])
             fresh = ("tested commit: `%s`" % head) in report_header(test_report)
             if not fresh:  # e.g. commits were pushed after the runner's test

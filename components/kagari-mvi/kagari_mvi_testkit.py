@@ -58,6 +58,8 @@ class FakeRunner:
             if needle in joined:
                 raise mvi.CommandError(args, 1, output)
         if not is_api:
+            if "--diff-filter=d" in joined:  # the PR diff comes from git now (#655); routes keep the "DIFF" key
+                return next((r for (m, _), r in self.routes.items() if m == "DIFF"), "")
             return next((out for needle, out in self.outputs.items() if needle in joined), "")
         method, path = ("DIFF" if "diff" in args[5] else args[3]), args[6]
         found = re.fullmatch(r"repos/o/r/issues/(\d+)", path)

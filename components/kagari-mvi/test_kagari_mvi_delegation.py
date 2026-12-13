@@ -99,7 +99,7 @@ class ReviewOnceDelegationTest(ReviewOnceTest):
     def routes(self, comments=None, body=REVIEW_BODY):
         found = super().routes(comments if comments is not None else [
             {"user": {"login": "runner"}, "body": REPORT}], body)
-        found[("GET", "repos/o/r/pulls/70")] = {"number": 70, "node_id": "N", "head": {"sha": "abc123"}}
+        found[("GET", "repos/o/r/pulls/70")] = {"number": 70, "node_id": "N", "head": {"sha": "abc123"}, "base": {"sha": "base123"}}
         found[("POST", "graphql")] = {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
         return found
 
