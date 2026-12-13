@@ -26,8 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXTENSION = os.path.join(HERE, "kagari_mvi_pi_ext.mjs")
 HOOK = os.path.join(HERE, "kagari_mvi_pi_hook.py")
 PROVIDER = "tsumgi"
-# Compaction must leave room below TSUMGI's input limit (Pi's default reserve, 16384, is larger than the limit).
-RESERVE_TOKENS, KEEP_RECENT_TOKENS = 3072, 2048
+# Compaction must leave room below TSUMGI's input limit: the reserve is above the output limit, well below the window.
+RESERVE_TOKENS, KEEP_RECENT_TOKENS = 16_384, 8_192
 TOOLS = "read,bash,edit,write"
 TOOLS_TOKENS = 1500  # rough size of Pi's four tool definitions (not measured; the real figure is logged by Pi)
 # These switches must always be there: they stop Pi from reading anything the ledger does not know about.
@@ -133,37 +133,51 @@ class PiSteps:
         if not version_matches(shown, version):
             raise Blocked("`pi --version` printed `%s`, not the pinned `%s` (from `%s`). Pi is not started."
                           % (shown.strip()[:80], version, self.pi_info_path))
-        grants, audit, agent_dir = worktree + ".grants.json", worktree + ".audit.jsonl", worktree + ".pi-agent"
+        grants, audit = worktree + ".grants.json", worktree + ".audit.jsonl"
+        guard_dir, agent_dir = worktree + ".pi-guard", worktree + ".pi-agent"
         self.write_grants(grants, audit, number, issue.get("body"), worktree)  # type: ignore[attr-defined]
         try:
             system = AGENT_RULES.format(test=test)
-            self.write_agent_dir(agent_dir, system, grants, audit, worktree)
+            self.write_guard_dir(guard_dir, system, grants, audit, worktree)
+            self.write_agent_dir(agent_dir)
             prompt = "Issue #%d: %s\n\n%s\n" % (number, issue["title"], issue.get("body") or "")
             outcome = self.launch_pi(workdir, worktree, number, pi_argv(
-                exe, os.path.join(agent_dir, "kagari-guard.mjs"), agent_dir, os.path.join(agent_dir, "SYSTEM.md"), prompt),
+                exe, os.path.join(guard_dir, "kagari-guard.mjs"), agent_dir, os.path.join(guard_dir, "SYSTEM.md"), prompt),
                 audit, system + prompt)
         finally:
             for path in (grants, audit):
                 if os.path.lexists(path):
                     os.remove(path)
+            self.remove_agent_dir(guard_dir)
             self.remove_agent_dir(agent_dir)
         return outcome
 
-    def write_agent_dir(self, agent_dir: str, system: str, grants: str, audit: str, worktree: str) -> None:
-        """The host-managed, read-only `--agent-dir` (kagari-agent can read it, not change it)."""
-        self.remove_agent_dir(agent_dir)
-        os.makedirs(agent_dir, mode=0o755)
+    def write_guard_dir(self, guard_dir: str, system: str, grants: str, audit: str, worktree: str) -> None:
+        """The read-only home of the extension and `SYSTEM.md` (kagari-agent can read them, not change them)."""
+        self.remove_agent_dir(guard_dir)
+        os.makedirs(guard_dir, mode=0o755)
         with open(EXTENSION, encoding="utf-8") as handle:
             template = handle.read()
         config = {"python": sys.executable or "python3", "hook": HOOK, "grants": grants, "audit": audit,
                   "worktree": worktree}
-        files = {"kagari-guard.mjs": template.replace("@CONFIG@", json.dumps(config)), "SYSTEM.md": system,
-                 "models.json": json.dumps(models_json(), indent=2), "settings.json": json.dumps(settings_json(), indent=2)}
+        files = {"kagari-guard.mjs": template.replace("@CONFIG@", json.dumps(config)), "SYSTEM.md": system}
         for name, text in files.items():
-            with open(os.path.join(agent_dir, name), "w", encoding="utf-8") as handle:
+            with open(os.path.join(guard_dir, name), "w", encoding="utf-8") as handle:
                 handle.write(text)
-            os.chmod(os.path.join(agent_dir, name), 0o444)
-        os.chmod(agent_dir, 0o555)
+            os.chmod(os.path.join(guard_dir, name), 0o444)
+        os.chmod(guard_dir, 0o555)
+
+    def write_agent_dir(self, agent_dir: str) -> None:
+        """`PI_CODING_AGENT_DIR`: Pi writes its lock, auth and model store here, so the group (kagari-agent) can
+        write. Like /srv/kagari/wt (setgid), the group comes from the parent; the owner is the runner."""
+        self.remove_agent_dir(agent_dir)
+        os.makedirs(agent_dir, mode=0o770)
+        os.chmod(agent_dir, 0o770)  # makedirs' mode is cut by umask
+        for name, data in (("models.json", models_json()), ("settings.json", settings_json())):
+            path = os.path.join(agent_dir, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2))
+            os.chmod(path, 0o660)
 
     @staticmethod
     def remove_agent_dir(agent_dir: str) -> None:
