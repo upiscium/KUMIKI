@@ -45,7 +45,7 @@ in {
       // builtins.listToAttrs (map (u: { name = u.name; value = { }; }) owned.users);
     users.users = builtins.listToAttrs (map (u: {
       name = u.name;
-      value = { isNormalUser = true; createHome = true; group = u.name; shell = "/bin/bash"; extraGroups = u.extraGroups; };
+      value = { isNormalUser = true; createHome = true; group = u.name; shell = pkgs.bashInteractive; extraGroups = u.extraGroups; };
     }) owned.users);
 
     systemd.tmpfiles.rules = map (d: "d ${d.path} ${d.mode} ${d.owner} ${d.group} -") owned.dirs;
