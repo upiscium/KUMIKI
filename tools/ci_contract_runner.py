@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Deterministic, exhaustive unittest sharding of the Templates unittest suite.
+"""Deterministic, exhaustive unittest runner for the KAGARI contract suite.
 
-Prototype for #239. This runner intentionally does not weaken unittest discovery,
+This runner (a single shard since ADR-0015 stage 4d) intentionally does not weaken unittest discovery,
 skip handling, or failure propagation. The entire suite is discovered on every shard.
 """
 from __future__ import annotations
@@ -22,12 +22,7 @@ TEST_DIR = ROOT / "tests"
 # original python3 -m unittest invocation also exposes repository root.
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SHARDS = 8
-SPECIAL_MODULE = "test_turn_orchestration_v4"
-SPECIAL_SHARDS = (4, 5, 6, 7)
-# Modules whose TestCases rebuild every fixture in setUp (no setUpClass/setUpModule)
-# and read no Nix package, so their exact tests may run on any shard (#459).
-SPLIT_MODULES = ("test_kagari_vnext_main_host", "test_kagari_vnext_trusted_host")
+SHARDS = 1
 MAX_REPORT_BYTES = 8 * 1024 * 1024
 _REPORT_FIELDS = frozenset({
     "schema_version", "shard", "shards", "inventory_digest",
@@ -40,145 +35,6 @@ _REPORT_COUNTS = frozenset({
     "shard", "shards", "tests_discovered", "selected_count",
     "tests_run", "skipped", "failures", "errors", "unexpected_successes",
 })
-
-# Observed per-module seconds (individual_test_seconds summed per module) from the
-# Actions run 43978046785 (2026-11-16, PR #457). Scheduling weights only, never PASS
-# evidence. Stale weights pinned four 1-2 minute modules as 10-25 minute loads, so all
-# other modules piled onto shards 4-7. Unknown/new files are always included, using a
-# count-based estimate (test count / 10 seconds); refresh these from a recent run.
-ESTIMATED_SECONDS = {
-    "test_kagari_vnext_main_host": 381,
-    "test_kagari_vnext_trusted_host": 288,
-    "test_kagari_metadata_v2_pr_checkpoint": 101,
-    "test_task_cleanup_v4": 97,
-    "test_kagari_vnext_claude_lane_b": 96,
-    "test_kagari_loopback_main_bridge": 78,
-    "test_kagari_loopback_attached": 75,
-    "test_kagari_vnext_main_v2_pr_first_publication": 75,
-    "test_task_collaboration_v4": 71,
-    "test_kagari_vnext_main_v2_pr_first_observation": 63,
-    "test_kagari_vnext_main_service": 50,
-    "test_kagari_metadata_v2_pr_checkpoint_state_machine": 48,
-    "test_kagari_loopback_v2_preview": 46,
-    "test_task_view_v4": 44,
-    "test_kagari_metadata_v2_archive_host": 37,
-    "test_task_integration_v4": 37,
-    "test_kagari_metadata_v2_cleanup_intent": 36,
-    "test_kagari_vnext_test_evidence": 33,
-    "test_kagari_vnext_cleanup_isolation": 29,
-    "test_kagari_vnext_main": 29,
-    "test_kagari_vnext_host_qualification": 23,
-    "test_kagari_metadata_v2_issue_publisher": 22,
-    "test_kagari_vnext_session": 21,
-    "test_kagari_metadata_v2_cleanup_host": 21,
-    "test_kagari_vnext_pr_first": 19,
-    "test_kagari_vnext_caller_detach": 18,
-    "test_kagari_vnext_main_v2_session_observation": 18,
-    "test_kagari_metadata_v2_cleanup_history": 16,
-    "test_kagari_vnext_main_v2_worktree": 14,
-    "test_kagari_vnext_test_to_pr": 13,
-    "test_issue_worktree_cleanup_v4": 13,
-    "test_integration_git_v4": 12,
-    "test_issue_worktree_v4": 12,
-    "test_metadata_v2": 12,
-    "test_kagari_vnext_task_binding": 12,
-    "test_task_record_v4": 12,
-    "test_kagari_vnext_opencode_control": 11,
-    "test_kagari_v010_native_generic_task": 10,
-    "test_kagari_vnext_attached_main": 10,
-    "test_kagari_metadata_v2_task_admission": 10,
-    "test_metadata_ref": 9,
-    "test_kagari_vnext_executor_selection": 9,
-    "test_collaboration_git_v4": 8,
-    "test_kagari_v010_ga_stable_lifecycle": 8,
-    "test_kagari_v010_ci_packages": 8,
-    "test_kagari_loopback_control": 8,
-    "test_kagari_vnext_main_v2_locator_recheck_r22": 7,
-    "test_kagari_v010_ga_lifecycle": 6,
-    "test_kagari_v010_rc_lifecycle": 6,
-    "test_evidence_v4": 6,
-}
-PINNED = {
-    "test_task_collaboration_v4": 0,
-    "test_task_cleanup_v4": 1,
-    "test_task_integration_v4": 2,
-    "test_task_view_v4": 3,
-}
-
-
-# Observed per-test seconds of SPLIT_MODULES (same run as ESTIMATED_SECONDS); others count 1.
-SPLIT_TEST_SECONDS = {
-    "MainHostTests.test_different_approved_issue_gets_independent_worktree_and_session": 58,
-    "MainHostTests.test_restart_after_main_checkpoint_before_session_reobserves_without_duplicate": 37,
-    "TrustedHostTests.test_main_host_route_stops_before_session_and_reconnect_reuses_checkpoint": 36,
-    "MainHostTests.test_existing_pr_checkpoint_without_main_runtime_is_adopted_not_republished": 34,
-    "TrustedHostTests.test_uncertain_comment_no_result_never_recaptures_or_reposts": 33,
-    "TrustedHostTests.test_success_real_interfaces_and_reconnect_without_duplicate": 32,
-    "TrustedHostTests.test_lost_ack_pr_and_comment_exactly_reconciled": 32,
-    "MainHostTests.test_stale_existing_initial_checkpoint_cannot_launch": 29,
-    "TrustedHostTests.test_snapshot_denied_and_retry_no_duplicate_pr": 28,
-    "MainHostTests.test_receipted_missing_context_never_replaces_session_or_process_evidence": 25,
-    "MainHostTests.test_follow_uses_same_host_route_and_never_reprompts": 25,
-    "MainHostTests.test_altered_kickoff_identity_cannot_enable_session_resume": 25,
-    "TrustedHostTests.test_altered_approved_comment_content_cannot_use_permit": 25,
-    "MainHostTests.test_denied_content_or_intent_or_snapshot_cannot_start_model": 24,
-    "MainHostTests.test_other_session_materialized_pristine_task_is_adopted_before_first_session": 24,
-    "MainHostTests.test_ordinary_host_route_pr_first_then_restart_does_not_duplicate": 23,
-    "MainHostTests.test_outside_session_after_checkpoint_cannot_receive_main_first_prompt": 23,
-    "MainHostTests.test_process_only_state_after_checkpoint_refuses_without_new_session": 22,
-    "TrustedHostTests.test_uncertain_pr_no_result_never_reposts_even_on_reconnect": 19,
-    "MainHostTests.test_missing_checkpoint_after_unconfirmed_post_never_starts_session": 18,
-    "TrustedHostTests.test_denied_content_and_intent_do_not_create_pr": 14,
-    "TrustedHostTests.test_interrupt_after_remote_cas_recovers_exact_candidate_not_tip": 12,
-    "TrustedHostTests.test_interrupt_before_publication_blocks_without_recapture": 11,
-    "TrustedHostTests.test_pagination_limits_duplicates_and_malformed_extra_entries": 10,
-    "TrustedHostTests.test_conflicting_source_or_unknown_recovery_state_blocks": 10,
-    "TrustedHostTests.test_transport_writes_require_real_one_use_facade_permit": 10,
-    "TrustedHostTests.test_cross_repo_issue_and_pr_facts": 10,
-    "MainHostTests.test_denied_existing_facade_authority_blocks_before_model": 9,
-    "TrustedHostTests.test_denied_authority_before_branch_or_github_publication": 2,
-    "MainHostTests.test_dirty_existing_task_is_not_pristine_adoption": 2,
-    "TrustedHostTests.test_json_duplicate_oversized_wrong_shapes_and_principal": 1,
-    "MainHostTests.test_live_session_created_outside_main_is_not_a_pristine_task": 1,
-}
-
-
-# Observed per-test intervals from the failing PR #240 1431-test Actions run
-# 37900930497. They are *scheduling weights only*, never PASS evidence.
-# #196's TestCase creates isolated temporary Git fixtures in setUp per test,
-# so splitting this one expensive module by test ID preserves isolation.
-# All other modules stay at module/file boundaries.
-SPECIAL_TEST_SECONDS = {
-    "test_actual_dirty_task_view_cannot_be_overridden_by_a_fixture_clean_flag": 285,
-    "test_approval_and_semantic_decision_are_handoffs_not_automatic_actions": 29,
-    "test_authorizer_subject_mutation_is_rechecked_before_resolver_or_dispatch": 11,
-    "test_check_policy_rejects_unregistered_repair_commands_and_empty_verification_set": 736,
-    "test_checkpoint_confirmation_requires_two_exact_owner_reads": 72,
-    "test_checkpoint_conflicting_latest_is_not_adopted_after_write": 77,
-    "test_checkpoint_nonpositive_principal_is_not_a_confirmed_handoff": 157,
-    "test_checkpoint_principal_drift_is_not_a_confirmed_handoff": 452,
-    "test_checkpoint_receipt_mismatch_is_rejected_after_exact_snapshot_readback": 85,
-    "test_discard_restarts_from_real_task_record_evidence_and_snapshot_facts": 79,
-    "test_evidence_ack_requires_remote_reachability_and_never_repairs_a_moved_ref": 95,
-    "test_executed_temporary_readonly_check_is_measured_not_fabricated": 98,
-    "test_failed_and_not_run_checks_remain_nonpassing_in_persisted_evidence": 135,
-    "test_failed_escalation_and_mechanical_callbacks_recheck_exact_subject": 56,
-    "test_full_review_response_must_fit_the_aggregate_unit_output_budget": 124,
-    "test_general_edits_need_exact_host_path_custody_and_scope_binding": 60,
-    "test_handoff_refuses_a_live_serialized_dispatch": 68,
-    "test_head_drift_blocks_old_ticket_and_requires_a_fresh_exact_turn": 164,
-    "test_leaf_prose_cannot_be_promoted_and_unavailable_checks_stay_unavailable": 58,
-    "test_malformed_terminal_response_is_one_blocked_attempt": 68,
-    "test_mechanical_return_malformed_after_subject_change_is_not_consumed": 61,
-    "test_provider_exception_is_terminal_without_retry_or_model_substitution": 123,
-    "test_readonly_dispatch_allows_append_only_metadata_tip_and_promotes_bound_evidence": 77,
-    "test_readonly_role_requires_exact_clean_subject_stability_not_status_counts": 21,
-    "test_review_observations_are_role_bound_and_never_a_test_pass": 59,
-    "test_role_binding_typed_dispatch_and_opaque_registration_are_exact": 12,
-    "test_unknown_missing_and_duplicate_project_check_ids_are_rejected": 304,
-    "test_unqualified_adapter_model_echo_swap_and_authorization_denial_fail_closed": 1,
-}
-
 
 # Existing CI skips are environment/tooling-gated, not authorization to skip
 # additional contract tests silently. Reviewed changes may update this set.
@@ -218,71 +74,16 @@ def inventory_digest(identifiers: list[str]) -> str:
 
 
 def assignments(identifiers: list[str], shard_count: int = SHARDS) -> dict[str, int]:
-    """Assign each exact test ID once; only #196's module and SPLIT_MODULES split by ID."""
+    """Assign each exact test ID to the single shard."""
     if shard_count != SHARDS:
         raise DiscoveryError(f"expected exactly {SHARDS} independent shards")
     if not identifiers or len(set(identifiers)) != len(identifiers):
         raise DiscoveryError("empty or duplicated test ID inventory")
-    modules = Counter(identifier.split(".", 1)[0] for identifier in identifiers)
-    if not modules:
-        raise DiscoveryError("no contract test modules")
-    has_special = SPECIAL_MODULE in modules
-    normal_modules = {module: count for module, count in modules.items()
-                      if module != SPECIAL_MODULE and module not in SPLIT_MODULES}
-    if has_special and modules[SPECIAL_MODULE] < len(SPECIAL_SHARDS):
-        raise DiscoveryError("insufficient tests for dedicated heavy module split")
-    # With #196 present, dedicate the upper 4 runners to its independent
-    # per-test fixtures. With #196 absent (current main), use all 8 runners.
-    normal_shards = tuple(range(4)) if has_special else tuple(range(SHARDS))
-    loads = [0.0] * SHARDS
-    file_map: dict[str, int] = {}
-    for module, shard in PINNED.items():
-        if module in normal_modules:
-            file_map[module] = shard
-            loads[shard] += ESTIMATED_SECONDS[module]
-    # Whole modules and the exact tests of SPLIT_MODULES share one heaviest-first queue.
-    units = [(ESTIMATED_SECONDS.get(module, max(1.0, normal_modules[module] / 10.0)), module, None)
-             for module in normal_modules if module not in file_map]
-    units += [(SPLIT_TEST_SECONDS.get(identifier.split(".", 1)[1], 1), identifier, identifier)
-              for identifier in identifiers if identifier.split(".", 1)[0] in SPLIT_MODULES]
-    by_id: dict[str, int] = {}
-    for weight, key, identifier in sorted(units, key=lambda unit: (-unit[0], unit[1])):
-        shard = min(normal_shards, key=lambda n: (loads[n], n))
-        if identifier is None:
-            file_map[key] = shard
-        else:
-            by_id[identifier] = shard
-        loads[shard] += weight
-    for identifier in identifiers:
-        module = identifier.split(".", 1)[0]
-        if module in normal_modules:
-            by_id[identifier] = file_map[module]
-    if has_special:
-        heavy_ids = sorted(
-            (identifier for identifier in identifiers
-             if identifier.split(".", 1)[0] == SPECIAL_MODULE),
-            key=lambda identifier: (
-                -SPECIAL_TEST_SECONDS.get(identifier.rsplit(".", 1)[-1], 60),
-                identifier,
-            ),
-        )
-        for identifier in heavy_ids:
-            shard = min(SPECIAL_SHARDS, key=lambda n: (loads[n], n))
-            by_id[identifier] = shard
-            loads[shard] += SPECIAL_TEST_SECONDS.get(identifier.rsplit(".", 1)[-1], 60)
-    if set(by_id) != set(identifiers):
-        raise DiscoveryError("test inventory not fully assigned")
+    by_id = {identifier: 0 for identifier in identifiers}
     chunks = [[identifier for identifier in identifiers if by_id[identifier] == shard]
               for shard in range(SHARDS)]
     if not all(chunks):
         raise DiscoveryError("an expected CI shard is empty")
-    actual = [test_id for chunk in chunks for test_id in chunk]
-    if len(actual) != len(identifiers) or set(actual) != set(identifiers):
-        raise DiscoveryError("missing or duplicated test assignment")
-    # Never split any other test file: module/class fixtures may require order.
-    for module in normal_modules:
-        if len({by_id[t] for t in identifiers if t.split(".", 1)[0] == module}) != 1:
-            raise DiscoveryError("non-special module was split")
     return by_id
 
 
@@ -293,9 +94,6 @@ def plan(tests: list[unittest.TestCase]) -> dict:
     by_file: dict[int, set[str]] = {}
     for identifier, shard in mapping.items():
         by_file.setdefault(shard, set()).add(identifier.split(".", 1)[0])
-    split = {module: sorted({mapping[identifier] for identifier in identifiers
-                             if identifier.split(".", 1)[0] == module})
-             for module in (SPECIAL_MODULE, *SPLIT_MODULES)}
     return {
         "schema_version": 1,
         "inventory_digest": inventory_digest(identifiers),
@@ -304,7 +102,6 @@ def plan(tests: list[unittest.TestCase]) -> dict:
         "shards": SHARDS,
         "selected_counts": {str(shard): counts[shard] for shard in range(SHARDS)},
         "modules": {str(shard): sorted(by_file.get(shard, set())) for shard in range(SHARDS)},
-        "split_modules": {module: shards for module, shards in split.items() if shards},
     }
 
 

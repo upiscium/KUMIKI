@@ -14,54 +14,16 @@ class ContractShardProofTest(unittest.TestCase):
         cls.original_tests = sharding.discover()
         cls.ids = [test.id() for test in cls.original_tests]
 
-    def test_real_suite_partition_has_complete_unique_test_ids(self) -> None:
+    def test_real_suite_runs_in_exactly_one_non_empty_shard(self) -> None:
+        self.assertEqual(1, sharding.SHARDS)
         assigned = sharding.assignments(self.ids)
-        per_shard = defaultdict(list)
-        for test_id in self.ids:
-            per_shard[assigned[test_id]].append(test_id)
         self.assertEqual(len(self.ids), len(set(self.ids)))
-        self.assertEqual(set(range(sharding.SHARDS)), set(per_shard))
-        self.assertEqual(set(self.ids), set().union(*(set(x) for x in per_shard.values())))
-        self.assertEqual(len(self.ids), sum(len(x) for x in per_shard.values()))
-        # Only the #196 host-checkpoint TestCase and SPLIT_MODULES may be split across shards.
-        by_module = defaultdict(set)
-        for identifier, shard in assigned.items():
-            by_module[identifier.split(".", 1)[0]].add(shard)
-        for module, shards in by_module.items():
-            if module != sharding.SPECIAL_MODULE and module not in sharding.SPLIT_MODULES:
-                self.assertEqual(1, len(shards), module)
-        for module in sharding.SPLIT_MODULES:
-            self.assertGreater(len(by_module[module]), 1, module)
+        self.assertEqual(set(self.ids), set(assigned))
+        self.assertEqual({0}, set(assigned.values()))
 
-    def test_split_modules_have_per_test_fixtures_and_read_no_package(self) -> None:
-        from pathlib import Path
-        from tools import kagari_v010_ci_packages as packages
-        root = Path(sharding.__file__).resolve().parents[1]
-        consumers = packages.package_module_requirements(root)
-        for module in sharding.SPLIT_MODULES:
-            source = (root / "tests" / (module + ".py")).read_text(encoding="utf-8")
-            for shared in ("setUpClass", "setUpModule", "tearDownClass", "tearDownModule"):
-                self.assertNotIn(shared, source, module)
-            self.assertNotIn(module, consumers)
-            self.assertTrue(any(identifier.startswith(module + ".") for identifier in self.ids), module)
-
-    def test_reordering_suite_does_not_change_file_assignment(self) -> None:
-        before = sharding.assignments(self.ids)
-        after = sharding.assignments(list(reversed(self.ids)))
-        self.assertEqual(before, after)
-        for heavy, expected_shard in sharding.PINNED.items():
-            matching = [identifier for identifier in self.ids
-                        if identifier.startswith(heavy + ".")]
-            for identifier in matching:
-                self.assertEqual(expected_shard, before[identifier])
-        # Main does not yet include #196. A future PR merge must distribute
-        # exact tests across the dedicated four high-cost shards.
-        heavy_ids = [
-            f"test_turn_orchestration_v4.FutureTest.test_synthetic_{i}"
-            for i in range(4)
-        ]
-        future = sharding.assignments([*self.ids, *heavy_ids])
-        self.assertEqual(set(sharding.SPECIAL_SHARDS), {future[x] for x in heavy_ids})
+    def test_reordering_suite_does_not_change_assignment(self) -> None:
+        self.assertEqual(sharding.assignments(self.ids),
+                         sharding.assignments(list(reversed(self.ids))))
 
     def test_new_contract_module_is_not_silently_excluded(self) -> None:
         extra = "test_future_added.FutureTest.test_added_later"
@@ -101,14 +63,9 @@ class ContractShardProofTest(unittest.TestCase):
                 return self.identity
 
         names = [
-            "test_task_collaboration_v4.Dummy.test_a",
-            "test_task_cleanup_v4.Dummy.test_b",
-            "test_task_integration_v4.Dummy.test_c",
-            "test_task_view_v4.Dummy.test_d",
-            "test_turn_orchestration_v4.Dummy.test_e",
-            "test_turn_orchestration_v4.Dummy.test_f",
-            "test_turn_orchestration_v4.Dummy.test_g",
-            "test_turn_orchestration_v4.Dummy.test_h",
+            "test_one.Dummy.test_a",
+            "test_one.Dummy.test_b",
+            "test_two.Dummy.test_c",
         ]
         tests = [CaseIdentity(name) for name in names]
         mapping = sharding.assignments(names)
@@ -141,7 +98,7 @@ class ContractShardProofTest(unittest.TestCase):
         tests, reports = self._synthetic_reports()
         result = sharding.verify_reports(tests, reports)
         self.assertEqual("COMPLETE", result["status"])
-        self.assertEqual(sharding.SHARDS, result["executed_unique_tests"])
+        self.assertEqual(3, result["executed_unique_tests"])
 
     def test_reconciliation_fails_closed_on_missing_duplicate_failure_or_skip(self) -> None:
         from copy import deepcopy
@@ -149,14 +106,15 @@ class ContractShardProofTest(unittest.TestCase):
         tests, reports = self._synthetic_reports()
         variants = []
         variants.append(reports[:-1])
+        variants.append([*reports, deepcopy(reports[0])])
         extra = deepcopy(reports)
-        extra[2]["shard"] = 1
+        extra[0]["shard"] = 1
         variants.append(extra)
         wrong_digest = deepcopy(reports)
-        wrong_digest[1]["inventory_digest"] = "0" * 64
+        wrong_digest[0]["inventory_digest"] = "0" * 64
         variants.append(wrong_digest)
         missing_test = deepcopy(reports)
-        missing_test[3]["selected_ids"] = []
+        missing_test[0]["selected_ids"] = []
         variants.append(missing_test)
         failed = deepcopy(reports)
         failed[0]["successful"] = False

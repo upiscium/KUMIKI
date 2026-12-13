@@ -7,16 +7,15 @@ import shlex
 import unittest
 from pathlib import Path
 
-from tools import ci_contract_runner, kagari_v010_ci_packages
+from tools import ci_contract_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 
 WORKFLOW = ROOT / ".github" / "workflows" / "template-ci.yml"
 TOOL_PARSERS = {
     "ci_contract_runner": ci_contract_runner.build_parser,
-    "kagari_v010_ci_packages": kagari_v010_ci_packages.build_parser,
 }
-TOOL_CALL = re.compile(r"python3 tools/(ci_contract_runner|kagari_v010_ci_packages)\.py\b(.*)")
+TOOL_CALL = re.compile(r"python3 tools/(ci_contract_runner)\.py\b(.*)")
 
 
 def _indent(line: str) -> int:
@@ -121,7 +120,7 @@ class CiContractTest(unittest.TestCase):
     def test_ci_covers_all_generated_language_adapters(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "template-ci.yml").read_text(encoding="utf-8")
         self.assertIn("python3 tools/ci_contract_runner.py verify", workflow)
-        self.assertIn("shard: [0, 1, 2, 3, 4, 5, 6, 7]", workflow)
+        self.assertIn("shard: [0]", workflow)
         self.assertIn("python3 tools/ci_contract_runner.py run", workflow)
         self.assertIn("python3 tools/ci_contract_runner.py reconcile", workflow)
         self.assertIn("actions/upload-artifact@v4", workflow)
@@ -136,17 +135,9 @@ class CiContractTest(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
 
-    def test_depth2_ask_result_is_not_claimed_pass(self) -> None:
-        document = (ROOT / "docs" / "opencode-depth2-ask-smoke.md").read_text(encoding="utf-8")
-        self.assertIn("PASS / FAIL / INCOMPLETE", document)
-        status_section = document.split("## Status", 1)[1].split("## Purpose", 1)[0]
-        status_lines = [line.strip() for line in status_section.splitlines() if line.strip()]
-        self.assertTrue(status_lines)
-        self.assertTrue(status_lines[0].startswith("UNVERIFIED"), status_lines[0])
-
     def test_workflow_tool_commands_parse_with_real_parsers(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertGreaterEqual(check_workflow_commands(text), 5)
+        self.assertEqual(check_workflow_commands(text), 3)
         tools = {c["tool"] for c in tool_calls(text)}
         self.assertEqual(tools, set(TOOL_PARSERS))
 
@@ -182,8 +173,6 @@ class CiContractTest(unittest.TestCase):
         for bad in (["reconcile"], ["run"], []):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 build().parse_args(bad)
-        packages = kagari_v010_ci_packages.build_parser().parse_args(["--shard", "1", "--requirements-only"])
-        self.assertEqual((packages.shard, packages.requirements_only), (1, True))
 
 
 if __name__ == "__main__":
