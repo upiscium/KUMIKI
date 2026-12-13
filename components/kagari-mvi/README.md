@@ -236,28 +236,45 @@ sudo groupdel kagari
 sudo userdel -r kagari-agent; sudo userdel -r kagari-runner
 ```
 
-### NixOS の設定例（未確認：実機では試していません）
+### NixOS：module で入れる（#504、ADR-0012 追補）
+
+NixOS では、命令的な `install` は使いません（`/etc` と systemd を宣言的な設定が管理するため）。KUMIKI の flake の `nixosModules.kagari-mvi` を使います。所有物の一覧（ユーザー `kagari-runner`・`kagari-agent`、グループ `kagari`、`/srv/kagari` の下のディレクトリとモード、sudoers、service・timer・api の unit、`/etc/kagari-mvi/{targets,slots,api}`）は、命令的な `install` と同じ元（`kagari_mvi_owned.py`）から作った `owned.json` を、module が読みます（一致は単体テストで確かめています）。
 
 ```nix
 {
-  users.groups.kagari = { };
-  users.users.kagari-runner = { isNormalUser = true; extraGroups = [ "kagari" ]; };
-  users.users.kagari-agent = { isNormalUser = true; extraGroups = [ "kagari" ]; };
-  security.sudo.extraRules = [{
-    users = [ "kagari-runner" ];
-    runAs = "kagari-agent";
-    commands = [{ command = "ALL"; options = [ "NOPASSWD" ]; }];
-  }];
-  systemd.tmpfiles.rules = [
-    "d /srv/kagari 0750 kagari-runner kagari -"
-    "d /srv/kagari/wt 3770 kagari-runner kagari -"
-    "d /srv/kagari/repos 0700 kagari-runner kagari -"
-    "d /srv/kagari/logs 0700 kagari-runner kagari -"
-  ];
+  inputs.kumiki.url = "github:upiscium/KUMIKI";
+  # outputs の modules に: kumiki.nixosModules.kagari-mvi
 }
 ```
 
-この設定を外して `nixos-rebuild switch` を実行すれば、元に戻ります。ただし、`/srv/kagari` の中身は残るので、手で消してください。
+```nix
+{
+  services.kagari-mvi = {
+    enable = true;
+    slots = 1;          # 1〜16。省略時 1
+    interval = 10;      # 分（1〜60）。省略時 10
+    apiBind = "127.0.0.1:8787";  # 省略時は命令的な `install` と同じ
+    targets = [ "upiscium/kagari-mvi-sandbox upiscium" ];  # `OWNER/REPO ACTOR [WORKERS] [plan=…]`
+  };
+}
+```
+
+- 命令的な `install` との違いは、パスだけです。checkout（`/opt/kagari/kumiki`）の代わりに flake の store path の KUMIKI、`/usr/bin/python3` の代わりに nixpkgs の python3 を使います。unit の `PATH` に `git`・`gh`・`python3` と `/run/wrappers/bin`（`sudo`）・`/run/current-system/sw/bin`（`claude`）を足します。
+- 受領書（`/var/lib/kagari-mvi/receipt.json`）・`reinstall`・`uninstall` は使いません。宣言的な設定が正本です。`/etc/kagari-mvi/nixos-module` が目印で、あるとき `status` は、その旨を表示し、受領書が無いことを失敗にしません（対象・N・API・資格情報は、これまでどおり表示します）。
+- 更新は、flake の input を更新して `nixos-rebuild switch` です。module を外して `switch` すれば、導入したものは無くなります（`/srv/kagari` の中身とユーザーの home は、手で消してください）。
+- **module は作らない**もの（手で行います。`nixos-rebuild` の後）：
+  - GitHub：`sudo -iu kagari-runner gh auth login`（`sudo -iu kagari-runner gh auth status` で確認）
+  - Claude：`sudo -iu kagari-agent claude` でログイン（`claude` は、`environment.systemPackages` などで入れておきます）
+
+#### LXC 30003（Ubuntu）から caspar（NixOS）へ移す
+
+同じ対象を 2 つのホストで同時に動かしてはいけません（ラベルの取り合いになります）。
+
+1. 30003 で timer を止めます：`sudo systemctl disable --now kagari-mvi.timer`（実行中の service が終わるのを待ちます）。
+2. caspar で `services.kagari-mvi.enable = true` と `targets` を足して `nixos-rebuild switch`、上の手順で `gh` と Claude にログインします。まず sandbox だけで `run-once`・`review-once` を確かめてから、残りの対象を移します。
+3. 30003 で `sudo python3 /opt/kagari/kumiki/components/kagari-mvi/kagari_mvi.py uninstall`（ユーザー・`/srv/kagari` を消すなら `--purge`）。
+
+**未確認**：module の評価と、caspar での動作は、`nix` がこのホストで使えないため、実機で確かめる前です（Python 側では、一覧と unit・設定の中身が `install` と一致することまでを確かめています）。
 
 ## 使い方
 

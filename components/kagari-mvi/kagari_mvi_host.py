@@ -20,18 +20,17 @@ import kagari_mvi_creds as creds
 import kagari_mvi_service as service
 import kagari_mvi_slots as slots_mod
 import kagari_mvi_interval as interval_mod
+import kagari_mvi_owned as owned
 import kagari_mvi_units as units
 from kagari_mvi_exec import CommandError, Runner, subprocess_runner
 
-GROUP, RUNNER, AGENT = "kagari", "kagari-runner", "kagari-agent"
-SUDOERS = "/etc/sudoers.d/kagari-mvi"
-SERVICE, TIMER = "/etc/systemd/system/kagari-mvi.service", "/etc/systemd/system/kagari-mvi.timer"
-CHECKOUT, TARGETS, RECEIPT = "/opt/kagari/kumiki", "/etc/kagari-mvi/targets", "/var/lib/kagari-mvi/receipt.json"
-SLOTS = "/etc/kagari-mvi/slots"  # N, the agents allowed at once on this host (#436 3a)
-API_SERVICE, API_CONF = units.API_SERVICE, api.CONFIG  # the read-only API (#611)
+GROUP, RUNNER, AGENT, SUDOERS = owned.GROUP, owned.RUNNER, owned.AGENT, owned.SUDOERS  # the list of owned things is in kagari_mvi_owned.py (#504)
+SERVICE, TIMER, CHECKOUT, TARGETS = owned.SERVICE, owned.TIMER, owned.CHECKOUT, owned.TARGETS
+RECEIPT, SLOTS = "/var/lib/kagari-mvi/receipt.json", owned.SLOTS
+API_SERVICE, API_CONF = owned.API_SERVICE, owned.API_CONF  # the read-only API (#611)
 UNIT_NAMES = {TIMER: "kagari-mvi.timer", API_SERVICE: "kagari-mvi-api.service"}  # disabled before removal
 KUMIKI_URL = "https://github.com/upiscium/KUMIKI.git"
-DIRS = {"/srv/kagari": 0o750, "/srv/kagari/wt": 0o3770, "/srv/kagari/repos": 0o700, "/srv/kagari/logs": 0o700}
+DIRS = owned.DIRS
 IDS = (["group:" + GROUP, "user:" + RUNNER, "user:" + AGENT, "sudoers:" + SUDOERS]
        + ["dir:" + path for path in DIRS] + ["checkout:" + CHECKOUT, "unit:" + SERVICE, "unit:" + TIMER, "conf:" + SLOTS]
        + ["unit:" + API_SERVICE, "conf:" + API_CONF])
@@ -39,16 +38,7 @@ KEPT_KINDS = ("group", "user", "dir")  # kept by default (ADR-0012 D4)
 
 
 def unit_texts(slots: int = 1, api_bind: str = api.DEFAULT_BIND, interval: int = interval_mod.DEFAULT) -> Dict[str, str]:
-    cmd = "/usr/bin/python3 %s/components/kagari-mvi/kagari_mvi.py" % CHECKOUT
-    loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then update/orientation/cleanup-once (#436 3c, #604, #612)
-    return {
-        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then update/orientation/cleanup-once in order\n"
-                  "ConditionPathExists=%s\n\n[Service]\nType=oneshot\nUser=%s\nTimeoutStartSec=3h\n"
-                  "ExecStart=/bin/sh -c '%s'\n" % (TARGETS, RUNNER, loop)),
-        TIMER: interval_mod.timer_text(interval),
-        SUDOERS: "%s ALL=(%s) NOPASSWD: ALL\n" % (RUNNER, AGENT),
-        SLOTS: "%d\n" % slots, API_SERVICE: api.unit_text(cmd, RUNNER), API_CONF: api_bind + "\n",
-    }
+    return owned.texts(slots, api_bind, interval)
 
 
 class Host:
@@ -424,8 +414,10 @@ class Host:
 
     def status(self) -> int:
         import kagari_mvi_update as update
-        receipt = self.load()
-        for item in IDS:
+        receipt, nixos = self.load(), owned.on_nixos(self.root)
+        if nixos:  # #504: the declarative configuration is the source; no receipt is expected, so its absence is not a failure
+            self.out("managed by the NixOS module (services.kagari-mvi): no receipt is used; install / repair / uninstall / reinstall are not for this host")
+        for item in ([] if nixos else IDS):
             state = self.state(item, receipt)
             self.out("%-10s %s" % (state, item))
             note = update.unit_diagnostic(self, item, state)
@@ -445,7 +437,8 @@ class Host:
         if not listed:
             self.out("diagnostic: no target repository is registered (run `register OWNER/REPO`)")
         self.out("slots      N=%s" % self.slots_now(receipt))
-        self.out("interval   %d min" % self.interval)
+        if not nixos:  # on NixOS the interval is in the timer unit, not the receipt
+            self.out("interval   %d min" % self.interval)
         self.out(api.status_line(self.p, self.run, lambda note: self.out("diagnostic: " + note)))
         for line in self.credentials():
             self.out("diagnostic: " + line)
