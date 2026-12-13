@@ -14,7 +14,10 @@ let
     [ kumiki python (toString cfg.slots) (toString cfg.interval) cfg.apiBind ] text;
   # Only difference from the imperative unit: PATH, because a NixOS unit has no /usr/bin.
   withPath = text: builtins.replaceStrings [ "[Service]\n" ] [ "[Service]\nEnvironment=PATH=${binPath}\n" ] text;
-  unitText = name: unit: withPath (fill unit.text);
+  # The cycle is a oneshot the timer starts: a switch must not stop a running one (SIGTERM) nor wait for a new one.
+  # X-RestartIfChanged=false (= restartIfChanged = false) only for it; the next timer start uses the new unit.
+  keepRunning = text: builtins.replaceStrings [ "[Unit]\n" ] [ "[Unit]\nX-RestartIfChanged=false\n" ] text;
+  unitText = name: unit: if name == "kagari-mvi.service" then keepRunning (withPath (fill unit.text)) else withPath (fill unit.text);
 in {
   options.services.kagari-mvi = {
     enable = lib.mkEnableOption "KAGARI MVI worker (timer, read-only API, users and directories)";
@@ -39,6 +42,12 @@ in {
       defaultText = lib.literalExpression "pkgs.gh";
       description = "The gh put in environment.systemPackages (for `sudo -iu kagari-runner gh auth login`) and in the unit's PATH.";
     };
+    agentPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ pkgs.python3 ];
+      defaultText = lib.literalExpression "[ pkgs.python3 ]";
+      description = "Put in environment.systemPackages: kagari-agent's Claude runs in a login shell (sh -lc), which does not see the unit's PATH.";
+    };
     targets = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -56,7 +65,7 @@ in {
     }) owned.users);
 
     systemd.tmpfiles.rules = map (d: "d ${d.path} ${d.mode} ${d.owner} ${d.group} -") owned.dirs;
-    environment.systemPackages = [ cfg.ghPackage ];
+    environment.systemPackages = [ cfg.ghPackage ] ++ cfg.agentPackages;
     security.sudo.extraConfig = owned.sudoers;
 
     environment.etc = (lib.mapAttrs' (path: text: lib.nameValuePair path { text = fill text; }) owned.etc) // {
