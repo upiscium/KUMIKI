@@ -515,7 +515,7 @@ def run(tests: list[unittest.TestCase], shard: int, report_path: str | None) -> 
     return 0 if success else 1
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="operation", required=True)
     check = modes.add_parser("verify")
@@ -525,7 +525,11 @@ def main() -> int:
     action.add_argument("--report", default=None)
     reconcile = modes.add_parser("reconcile")
     reconcile.add_argument("--reports", required=True)
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
     try:
         tests = discover()
         if args.operation == "verify":
