@@ -101,3 +101,4 @@ jobs:
       - name: Reconcile exact contract coverage across all shards
         run: >-
           python3 tools/ci_contract_runner.py reconcile
+          --reports "${{ runner.temp }}/contract-evidence"
