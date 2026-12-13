@@ -53,16 +53,6 @@
               --replace-fail '#!/usr/bin/env python3' '#!${pkgs.python3}/bin/python3 -I'
             chmod 0555 "$out/bin/kumiki-source"
           '';
-          } // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            # Limited RC profile only on Linux. Building is not publication.
-            kagari-rc = import ./nix/kagari-v010-rc-candidate.nix { inherit pkgs; };
-            # Independently isolated GA candidate: never replaces the public RC.
-            kagari-candidate = import ./nix/kagari-v010-ga-candidate.nix { inherit pkgs; };
-            kagari = import ./nix/kagari-v010-ga-stable.nix { inherit pkgs; };
-            # vNext Task Ask/status facade, deliberately separate from GA.
-            kagari-control = import ./nix/kagari-vnext-control.nix { inherit pkgs; };
-            # Metadata v2 Host sources are opt-in and never alter kagari-control.
-            kagari-metadata-v2-host = import ./nix/kagari-metadata-v2-host.nix { inherit pkgs; };
           };
         })
     // {
