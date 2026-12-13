@@ -101,7 +101,6 @@ ESTIMATED_SECONDS = {
     "test_kagari_v010_ga_lifecycle": 6,
     "test_kagari_v010_rc_lifecycle": 6,
     "test_evidence_v4": 6,
-    "test_worktree_lifecycle_smoke": 5,
 }
 PINNED = {
     "test_task_collaboration_v4": 0,
@@ -188,13 +187,7 @@ SPECIAL_TEST_SECONDS = {
 # Existing CI skips are environment/tooling-gated, not authorization to skip
 # additional contract tests silently. Reviewed changes may update this set.
 KNOWN_CI_SKIP_IDS = frozenset({
-    "test_automation_just_paths.AutomationJustPathTest.test_dry_runs_select_linked_worktree_script",
-    "test_automation_just_paths.AutomationJustPathTest.test_dry_runs_select_main_repository_script",
     "test_automation_just_paths.AutomationJustPathTest.test_just_invocation_preserves_exact_sanitized_bridge_argv",
-    "test_automation_upgrade.AutomationUpgradeContractTest.test_issue_85_bridge_contract_and_rejection_matrix",
-    "test_init_contract.InitContractTest.test_real_repository_identity_modes_preserve_strictness",
-    "test_opencode_policy.OpenCodePolicyTest.test_maintenance_effective_policy_when_cli_available",
-    "test_opencode_policy.OpenCodePolicyTest.test_opencode_debug_agent_plan_effective_policy_when_cli_available",
     "test_source_bootstrap_upgrade_bridge.BootstrapUpgradeBridgeTest.test_installed_maintenance_check_preserves_active_receipt_paths",
 })
 

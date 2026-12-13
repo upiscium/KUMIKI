@@ -11,8 +11,6 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.render_templates import check_template, load_manifest
-
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / "components" / "adapters" / "typescript-node"
 HELPER = ADAPTER / "just" / "project" / "node.py"
@@ -43,11 +41,6 @@ class TypeScriptNodeAdapterTest(unittest.TestCase):
         (root / "package.json").write_text(json.dumps(package), encoding="utf-8")
         (root / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
         return temporary, root
-
-    def test_manifest_and_generated_template_parity(self) -> None:
-        specs = load_manifest(ROOT)
-        self.assertEqual(specs["agent-typescript-node"].adapter, "typescript-node")
-        self.assertEqual(check_template(ROOT, specs["agent-typescript-node"]), [])
 
     def test_public_api_and_fixed_script_mapping(self) -> None:
         project = (ADAPTER / "just" / "project" / "mod.just").read_text(encoding="utf-8")

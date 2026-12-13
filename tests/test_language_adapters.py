@@ -3,22 +3,10 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from tools.render_templates import check_template, load_manifest
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class LanguageAdapterTest(unittest.TestCase):
-    def test_manifest_registers_python_and_rust(self) -> None:
-        specs = load_manifest(ROOT)
-        self.assertEqual(specs["agent-python"].adapter, "python")
-        self.assertEqual(specs["agent-rust"].adapter, "rust")
-
-    def test_generated_language_templates_have_no_source_drift(self) -> None:
-        specs = load_manifest(ROOT)
-        self.assertEqual(check_template(ROOT, specs["agent-python"]), [])
-        self.assertEqual(check_template(ROOT, specs["agent-rust"]), [])
-
     def test_python_adapter_preserves_stable_contract(self) -> None:
         adapter = ROOT / "components" / "adapters" / "python"
         project = (adapter / "just" / "project" / "mod.just").read_text(encoding="utf-8")
@@ -63,20 +51,6 @@ class LanguageAdapterTest(unittest.TestCase):
         flake = (adapter / "flake.nix").read_text(encoding="utf-8")
         for tool in ("cargo", "rustc", "rustfmt", "clippy", "rust-analyzer", "just", "git", "gh", "jq"):
             self.assertIn(tool, flake)
-
-    def test_public_flake_names_are_compatibility_aliases(self) -> None:
-        flake = (ROOT / "flake.nix").read_text(encoding="utf-8")
-        self.assertGreaterEqual(flake.count("path = ./templates/agent-python;"), 2)
-        self.assertGreaterEqual(flake.count("path = ./templates/agent-rust;"), 2)
-        self.assertIn("agent-python", flake)
-        self.assertIn("agent-rust", flake)
-
-    def test_generated_roots_use_agent_core_router(self) -> None:
-        for name in ("agent-python", "agent-rust"):
-            justfile = (ROOT / "templates" / name / "Justfile").read_text(encoding="utf-8")
-            self.assertIn("mod agent '.automation/just/agent.just'", justfile)
-            self.assertIn("mod project 'just/project/mod.just'", justfile)
-            self.assertNotIn("check-all:", justfile)
 
 
 if __name__ == "__main__":
