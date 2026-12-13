@@ -425,6 +425,18 @@ WantedBy=timers.target
 - 一致しない操作は今までどおり拒否され、`blocked` のコメント 1 件に、拒否した操作を出どころごとの見出しで書く（#578）。hook の deny（見出し `Operations denied in this run (no matching permission ledger grant):`）には、登録できる許可の候補（有効範囲ごと）を付ける。Claude 本体の denial（見出し `Operations Claude itself refused in this run …`。`--restricted` の閉じ込めや権限の既定など）には、台帳の許可では通らない可能性があるので候補を付けず、hook が `allow` を記録した操作なら「the hook allowed this one」と書く。同じ操作が両方にあるときは hook の deny だけを 1 回載せる。`blocked` にならない実行でも、拒否された操作（出どころ・ツール・対象）を、ランナーのコメントの `denied operations:` に載せる。人間の回答を待つ仕組みは段階 2。
 - 台帳の処理は `kagari_mvi_ledger.py`（台帳・判定・CLI）と `kagari_mvi_shell.py`（Bash の解析）に分けた。`kagari_mvi_exec.py` と `kagari_mvi.py` は上限（500 行）に収まるため、分けた理由は責務の分離だけである。
 
+## Pi で実装する（#433、ADR-0010、試行）
+
+Issue 本文に `### 実行役：pi`（`### Executor: pi`）の見出しがある Issue だけ、Claude の代わりに Pi（ローカルモデル TSUMGI `qwen3.6-35b-a3b`）で実装する。見出しの無い Issue は、これまでどおり Claude で実装する。承認ラベル・変更範囲の確認・テストの再実行・Draft PR は、Claude の経路と同じ。試行は sandbox の小さな Issue から始め、本番のリポジトリでは使わない。
+
+- **Pi の版は固定する。** NixOS の module の `services.kagari-mvi.piPackage`（既定 `null` で無効。例：`pkgs.pi-coding-agent`）を指定すると、`/etc/kagari-mvi/pi` に 1 行目 = Pi の絶対パス、2 行目 = 版が書かれる。runner は起動の前に `pi --version` を実行し、出力が 2 行目と違えば起動せず、Issue を `blocked` にする。ファイルが無い場合も `blocked`。
+- **起動の引数。** `env PI_CODING_AGENT_DIR=<dir> pi --mode json --no-session -ne -e <拡張> -na -nc -ns -np --no-mcp --offline --tools read,bash,edit,write --system-prompt <dir>/SYSTEM.md --provider tsumgi --model qwen3.6-35b-a3b <Issue の文>`（nixpkgs の Pi 1.6.0 には `--agent-dir` が無いので、環境変数で渡す）。`-ne -na -nc -ns -np --no-mcp --offline --no-session` は必ず入る（Pi 自身の拡張・プロジェクトの `.pi/`・AGENTS.md・skills・MCP・ネットワークを使わせない）。`<dir>` は run ごとに `<worktree>.pi-agent` に作る読み取り専用（0555/0444、所有は runner）のディレクトリで、`models.json`（`contextWindow` 10240）、`settings.json`（compaction の `reserveTokens` 3072・`keepRecentTokens` 2048）、`SYSTEM.md`（Claude の経路と同じ規則）、拡張を置き、終わると消す。
+- **許可台帳での判定。** 読み込む拡張は `kagari_mvi_pi_ext.mjs`（run ごとに設定を埋めたものを `<dir>/kagari-guard.mjs` に置く）だけ。`tool_call` のたびに `kagari_mvi_pi_hook.py` を、`kagari-agent` として呼ぶ。判定は Claude の hook と同じ `ledger.decide`（`DENIED_COMMANDS`・保護ファイル・宣言した保護ファイル・その run の許可台帳のスナップショット `<worktree>.grants.json`）と、worktree の外への `write`・`edit` の拒否（`..`・symlink・`~` も拒否）。未知のツールも拒否する。応答が `{"block": false}` でなければ、拡張の例外も含め、`{ block: true, reason }` を返して止める。拒否と台帳による許可は、Claude の経路と同じ監査ファイルに残り、blocked のコメントに載る。
+- **結果の判定。** `--mode json` は失敗でも終了コード 0 なので、イベントで判定する。`agent_settled` が来ない・JSON として読めない行がある・最後の assistant のメッセージに `status: COMPLETED` が無い、のどれでも `blocked`（PR は作られても `implemented` にならない）。`tests:`・`untested:` の宣言は Claude の経路と同じに読む。ログは `logs/<repo>/issue-N-pi.jsonl`。
+- **入力の上限。** TSUMGI の入力は 10,240 トークンまで。指示文（`SYSTEM.md`）は、runner の見積り（1 トークン 2.5 バイト）で約 1,200 トークン、4 つの tool 定義は概算で約 1,500 トークン（未測定）で、起動時に約 2,700 トークン。Issue 本文と会話に使えるのは、概算で約 7,000 トークン。小さな Issue でも、上限に当たる可能性が高い（実機で測る）。
+- **確認していないこと（実機で確かめる）。** Pi の `tool_call` のイベントの形（`toolName`・`input`）、`--mode json` のイベントの形（assistant のメッセージの取り出し方）、`models.json`・`settings.json` の項目名、`--version` の出力が版だけであること、Issue の文を引数で渡せること。これらは Pi のソースと文書を読んだ範囲での仮定で、実機で合わなければ直す。Pi を上げるときは、CHANGELOG の `Breaking Changes` を確かめてから `piPackage` を変える。
+- 非目標：RPC モード、Pi の自動更新、本番のリポジトリでの利用、TSUMGI の入力上限の変更。
+
 ## `run-once` の動作
 
 1. **Issue を選ぶ**：対象は、open で、`kagari:approved` が付いていて、running / implemented / reviewed / blocked のどれも付いていない Issue です（PR は除きます）。その中で作成日時が最も古い 1 件を選びます。
