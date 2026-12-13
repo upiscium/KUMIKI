@@ -259,11 +259,11 @@ NixOS では、命令的な `install` は使いません（`/etc` と systemd �
 }
 ```
 
-- 命令的な `install` との違いは、パスだけです。checkout（`/opt/kagari/kumiki`）の代わりに flake の store path の KUMIKI、`/usr/bin/python3` の代わりに nixpkgs の python3 を使います。unit の `PATH` に `git`・`gh`・`python3` と `/run/wrappers/bin`（`sudo`）・`/run/current-system/sw/bin`（`claude`）を足します。
+- 命令的な `install` との違いは、パスだけです。checkout（`/opt/kagari/kumiki`）の代わりに flake の store path の KUMIKI、`/usr/bin/python3` の代わりに nixpkgs の python3 を使います。`gh` は `environment.systemPackages` にも入れます（`services.kagari-mvi.ghPackage`、既定 `pkgs.gh`。unit の `PATH` と同じパッケージで、別の `gh` に差し替えられます。手でのログインに要ります）。unit の `PATH` に `git`・`gh`・`python3` と `/run/wrappers/bin`（`sudo`）・`/run/current-system/sw/bin`（`claude`）を足します。
 - 受領書（`/var/lib/kagari-mvi/receipt.json`）・`reinstall`・`uninstall` は使いません。宣言的な設定が正本です。`/etc/kagari-mvi/nixos-module` が目印で、あるとき `status` は、その旨を表示し、受領書が無いことを失敗にしません（対象・N・API・資格情報は、これまでどおり表示します）。
 - 更新は、flake の input を更新して `nixos-rebuild switch` です。module を外して `switch` すれば、導入したものは無くなります（`/srv/kagari` の中身とユーザーの home は、手で消してください）。
-- **module は作らない**もの（手で行います。`nixos-rebuild` の後）：
-  - GitHub：`sudo -iu kagari-runner gh auth login`（`sudo -iu kagari-runner gh auth status` で確認）
+- **module は作らない**もの（手で行います。`nixos-rebuild` の後。`gh` のコマンドは module が入れますが、ログインは作りません。`claude` は入れません）：
+  - GitHub のログイン：`sudo -iu kagari-runner gh auth login`（`sudo -iu kagari-runner gh auth status` で確認）
   - Claude：`sudo -iu kagari-agent claude` でログイン（`claude` は、`environment.systemPackages` などで入れておきます）
 
 #### LXC 30003（Ubuntu）から caspar（NixOS）へ移す
