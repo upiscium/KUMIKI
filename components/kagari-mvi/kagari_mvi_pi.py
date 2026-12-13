@@ -52,8 +52,9 @@ def version_matches(output: str, expected: str) -> bool:
 
 
 def pi_argv(exe: str, extension: str, agent_dir: str, system_prompt: str, prompt: str) -> List[str]:
-    return [exe, "--mode", "json", "--no-session", "-ne", "-e", extension, "-na", "-nc", "-ns", "-np",
-            "--no-mcp", "--offline", "--agent-dir", agent_dir, "--tools", TOOLS,
+    # Pi 1.6.0 (nixpkgs) has no --agent-dir option ("Unknown option"): PI_CODING_AGENT_DIR gives the dir.
+    return ["env", "PI_CODING_AGENT_DIR=" + agent_dir, exe, "--mode", "json", "--no-session", "-ne", "-e", extension,
+            "-na", "-nc", "-ns", "-np", "--no-mcp", "--offline", "--tools", TOOLS,
             "--system-prompt", system_prompt, "--provider", PROVIDER, "--model", tsumgi.TSUMGI_MODEL, prompt]
 
 

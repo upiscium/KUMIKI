@@ -126,7 +126,8 @@ class ArgvTest(unittest.TestCase):  # AC3
         argv = pi.pi_argv("/nix/store/x/bin/pi", "/d/ext.mjs", "/d", "/d/SYSTEM.md", "do it")
         for flag in ("-ne", "-na", "-nc", "--no-mcp", "--offline", "--no-session"):
             self.assertIn(flag, argv)
-        self.assertEqual(argv[:3], ["/nix/store/x/bin/pi", "--mode", "json"])
+        self.assertEqual(argv[:5], ["env", "PI_CODING_AGENT_DIR=/d", "/nix/store/x/bin/pi", "--mode", "json"])
+        self.assertNotIn("--agent-dir", argv)  # Pi 1.6.0 rejects it (Unknown option)
         self.assertEqual(argv[argv.index("-e") + 1], "/d/ext.mjs")
         self.assertEqual(argv[argv.index("--tools") + 1], "read,bash,edit,write")
         self.assertEqual(argv[argv.index("--model") + 1], "qwen3.6-35b-a3b")
