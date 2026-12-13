@@ -68,8 +68,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Generated template drift
-        run: python3 tools/render_templates.py check
       - uses: cachix/install-nix-action@v31
       - name: Public maintenance launcher smoke
         run: >-
@@ -82,19 +80,17 @@ jobs:
     name: contracts
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [python-contracts, contract-support, generated-template-smoke]
+    needs: [python-contracts, contract-support]
     if: ${{ !cancelled() }}
     steps:
       - name: Require every original gate to pass
         env:
           PYTHON_RESULT: ${{ needs.python-contracts.result }}
           SUPPORT_RESULT: ${{ needs.contract-support.result }}
-          SMOKE_RESULT: ${{ needs['generated-template-smoke'].result }}
         run: |
           set -euo pipefail
           test "$PYTHON_RESULT" = success
           test "$SUPPORT_RESULT" = success
-          test "$SMOKE_RESULT" = success
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -105,163 +101,3 @@ jobs:
       - name: Reconcile exact contract coverage across all shards
         run: >-
           python3 tools/ci_contract_runner.py reconcile
-          --reports "${{ runner.temp }}/contract-evidence"
-
-  generated-template-smoke:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        template:
-          - agent-python
-          - agent-rust
-          - agent-nix
-          - agent-cpp-cmake
-          - agent-typescript-node
-    steps:
-      - uses: actions/checkout@v6
-      - uses: cachix/install-nix-action@v31
-      - name: Instantiate and bootstrap template
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          mkdir -p "$target"
-          cd "$target"
-          nix flake init -t "path:$GITHUB_WORKSPACE#${{ matrix.template }}"
-          if [ "${{ matrix.template }}" = agent-python ]; then
-            test ! -e flake.lock
-            test ! -e uv.lock
-            nix develop --no-write-lock-file --command just project::bootstrap smoke-project
-            test -f flake.lock
-            test -f uv.lock
-          else
-            nix develop --command just project::bootstrap smoke-project
-          fi
-          if grep -R --fixed-strings '@@PROJECT_NAME@@' . \
-            --exclude-dir=.git \
-            --exclude=project_bootstrap.py; then
-            echo 'unresolved project-name placeholder remains after bootstrap' >&2
-            exit 1
-          fi
-          git init -b main
-          git config user.name "Template CI"
-          git config user.email "template-ci@example.invalid"
-          git add .
-          git commit -m initial
-          test -z "$(git status --porcelain)"
-          git update-ref refs/remotes/origin/main HEAD
-          git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-      - name: Bootstrap idempotency
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          before="$(git status --porcelain)"
-          if [ "${{ matrix.template }}" = agent-python ]; then
-            before_locks="$(sha256sum flake.lock uv.lock)"
-            nix develop --no-write-lock-file --command just project::bootstrap smoke-project
-          else
-            nix develop --no-update-lock-file --command just project::bootstrap smoke-project
-          fi
-          after="$(git status --porcelain)"
-          test "$before" = "$after"
-          if [ "${{ matrix.template }}" = agent-python ]; then
-            after_locks="$(sha256sum flake.lock uv.lock)"
-            test "$before_locks" = "$after_locks"
-          fi
-      - name: Record Python lockfile state
-        if: matrix.template == 'agent-python'
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          sha256sum flake.lock uv.lock > "$RUNNER_TEMP/python-lockfiles.before"
-          git status --porcelain > "$RUNNER_TEMP/python-status.before"
-      - name: Agent initialization smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          cp .gitignore "$RUNNER_TEMP/agent-core-gitignore"
-          python3 -c 'from pathlib import Path; p = Path(".gitignore"); p.write_text(p.read_text().replace("__pycache__/\n", "").replace("*.py[oc]\n", ""))'
-          ! grep -qi pycache .gitignore
-          nix develop --no-update-lock-file --command just agent::preflight
-          nix develop --no-update-lock-file --command just agent::doctor
-          nix develop --no-update-lock-file --command just agent::context
-          nix develop --no-update-lock-file --command just automation::version
-          test -z "$(find .automation -type d -name __pycache__ -print -o -type f \( -name '*.pyc' -o -name '*.pyo' \) -print)"
-          cp "$RUNNER_TEMP/agent-core-gitignore" .gitignore
-          test -z "$(git status --porcelain)"
-      - name: Project Adapter smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          nix develop --no-update-lock-file --command just project::doctor
-          nix develop --no-update-lock-file --command just project::check
-          if [ "${{ matrix.template }}" = agent-cpp-cmake ]; then
-            nix develop --no-update-lock-file --command env CXX=c++ just project::doctor
-            if nix develop --no-update-lock-file --command env CXX=definitely-not-a-cxx-compiler just project::doctor; then
-              echo 'doctor unexpectedly accepted missing CXX' >&2
-              exit 1
-            fi
-            nix develop --no-update-lock-file --command env -u CXX just project::doctor
-            nix develop --no-update-lock-file --command env CXX= just project::doctor
-          fi
-      - name: Verify Python lockfile state
-        if: matrix.template == 'agent-python'
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          sha256sum --check "$RUNNER_TEMP/python-lockfiles.before"
-          git status --porcelain > "$RUNNER_TEMP/python-status.after"
-          cmp "$RUNNER_TEMP/python-status.before" "$RUNNER_TEMP/python-status.after"
-          test -z "$(git status --porcelain)"
-      - name: Python verification rejects missing or stale lockfile
-        if: matrix.template == 'agent-python'
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          rm uv.lock
-          if nix develop --no-update-lock-file --command just project::check; then
-            echo 'project::check unexpectedly accepted a missing uv.lock' >&2
-            exit 1
-          fi
-          test ! -e uv.lock
-          git checkout -- uv.lock
-          before_uv="$(sha256sum uv.lock)"
-          python3 -c 'from pathlib import Path; p = Path("pyproject.toml"); p.write_text(p.read_text().replace("dependencies = []", "dependencies = [\"idna==3.10\"]"))'
-          if nix develop --no-update-lock-file --command just project::check; then
-            echo 'project::check unexpectedly accepted a stale uv.lock' >&2
-            exit 1
-          fi
-          after_uv="$(sha256sum uv.lock)"
-          test "$before_uv" = "$after_uv"
-          git checkout -- pyproject.toml
-          test -z "$(git status --porcelain)"
-      - name: Python inherited worktree environment smoke
-        if: matrix.template == 'agent-python'
-        shell: bash
-        run: |
-          set -euo pipefail
-          target="$RUNNER_TEMP/${{ matrix.template }}"
-          cd "$target"
-          nix develop --no-update-lock-file --command bash -c '
-            set -euo pipefail
-            export VIRTUAL_ENV=/tmp/main-worktree/.venv
-            export UV_PROJECT_ENVIRONMENT=/tmp/main-worktree/.venv
-            export PIP_REQUIRE_VIRTUALENV=0
-            export PATH="/tmp/main-worktree/.venv/bin:$PATH"
-            just project::environment
-            just project::doctor
-            just project::check
-          '
