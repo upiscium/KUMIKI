@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 import io
 import unittest
+from unittest import mock
 
 from tools import ci_contract_runner as sharding
 
@@ -221,13 +222,19 @@ class ContractShardProofTest(unittest.TestCase):
             self.assertEqual(reports[0], sharding.read_report(receipt))
 
     def test_unreviewed_skip_is_not_an_allowed_ci_skip(self) -> None:
-        self.assertEqual(2, len(sharding.KNOWN_CI_SKIP_IDS))
-        allowed = next(iter(sharding.KNOWN_CI_SKIP_IDS))
-        self.assertEqual([], sharding.unexpected_skip_ids([allowed]))
+        self.assertEqual(frozenset(), sharding.KNOWN_CI_SKIP_IDS)
+        self.assertEqual([], sharding.unexpected_skip_ids([]))
         self.assertEqual(
             ["test_unknown.UnknownTest.test_unreviewed"],
-            sharding.unexpected_skip_ids([allowed, "test_unknown.UnknownTest.test_unreviewed"]),
+            sharding.unexpected_skip_ids(["test_unknown.UnknownTest.test_unreviewed"]),
         )
+        allowed = "test_synthetic.SyntheticTest.test_allowed"
+        with mock.patch.object(sharding, "KNOWN_CI_SKIP_IDS", frozenset({allowed})):
+            self.assertEqual([], sharding.unexpected_skip_ids([allowed]))
+            self.assertEqual(
+                ["test_unknown.UnknownTest.test_unreviewed"],
+                sharding.unexpected_skip_ids([allowed, "test_unknown.UnknownTest.test_unreviewed"]),
+            )
 
 
 if __name__ == "__main__":

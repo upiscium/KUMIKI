@@ -57,7 +57,6 @@ ESTIMATED_SECONDS = {
     "test_kagari_vnext_main_v2_pr_first_publication": 75,
     "test_task_collaboration_v4": 71,
     "test_kagari_vnext_main_v2_pr_first_observation": 63,
-    "test_automation_upgrade": 50,
     "test_kagari_vnext_main_service": 50,
     "test_kagari_metadata_v2_pr_checkpoint_state_machine": 48,
     "test_kagari_loopback_v2_preview": 46,
@@ -72,7 +71,6 @@ ESTIMATED_SECONDS = {
     "test_kagari_metadata_v2_issue_publisher": 22,
     "test_kagari_vnext_session": 21,
     "test_kagari_metadata_v2_cleanup_host": 21,
-    "test_source_bootstrap_upgrade_bridge": 20,
     "test_kagari_vnext_pr_first": 19,
     "test_kagari_vnext_caller_detach": 18,
     "test_kagari_vnext_main_v2_session_observation": 18,
@@ -86,7 +84,6 @@ ESTIMATED_SECONDS = {
     "test_kagari_vnext_task_binding": 12,
     "test_task_record_v4": 12,
     "test_kagari_vnext_opencode_control": 11,
-    "test_post_merge_finalization": 11,
     "test_kagari_v010_native_generic_task": 10,
     "test_kagari_vnext_attached_main": 10,
     "test_kagari_metadata_v2_task_admission": 10,
@@ -97,7 +94,6 @@ ESTIMATED_SECONDS = {
     "test_kagari_v010_ci_packages": 8,
     "test_kagari_loopback_control": 8,
     "test_kagari_vnext_main_v2_locator_recheck_r22": 7,
-    "test_task_state_recovery": 7,
     "test_kagari_v010_ga_lifecycle": 6,
     "test_kagari_v010_rc_lifecycle": 6,
     "test_evidence_v4": 6,
@@ -186,10 +182,7 @@ SPECIAL_TEST_SECONDS = {
 
 # Existing CI skips are environment/tooling-gated, not authorization to skip
 # additional contract tests silently. Reviewed changes may update this set.
-KNOWN_CI_SKIP_IDS = frozenset({
-    "test_automation_just_paths.AutomationJustPathTest.test_just_invocation_preserves_exact_sanitized_bridge_argv",
-    "test_source_bootstrap_upgrade_bridge.BootstrapUpgradeBridgeTest.test_installed_maintenance_check_preserves_active_receipt_paths",
-})
+KNOWN_CI_SKIP_IDS = frozenset()
 
 
 class DiscoveryError(RuntimeError):
