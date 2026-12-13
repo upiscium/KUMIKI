@@ -1,6 +1,4 @@
-/.runtime-smoke/
 /.worktrees/
 __pycache__/
 *.py[cod]
-/.agent-core-release-gate/
 /.direnv/
