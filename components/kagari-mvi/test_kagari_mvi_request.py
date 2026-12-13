@@ -31,7 +31,7 @@ def review(text=GOOD, head="abc123", comments=None, body=BODY):
     runner = FakeRunner({
         ("GET", "repos/o/r/issues?"): [implemented], ("GET", "repos/o/r/pulls?"): [{"number": 70}],
         ("DIFF", "repos/o/r/pulls/70"): "+def greet(): ...\n",
-        ("GET", "repos/o/r/pulls/70"): {"number": 70, "node_id": "n", "head": {"sha": head}},
+        ("GET", "repos/o/r/pulls/70"): {"number": 70, "node_id": "n", "head": {"sha": head}, "base": {"sha": "base123"}},
         ("GET", "user"): {"login": "runner"}, ("POST", "graphql"): READY,
         ("GET", "repos/o/r/issues/70/comments"): [
             {"id": 1, "user": {"login": "runner"}, "body": TEST_COMMENT % head}] + (comments or [])})

@@ -39,7 +39,7 @@ class UpdateRunner(FakeRunner):
         self.issue["body"] = BODY
         self.states = list(states)
         self.pr = {"number": 70, "node_id": "PR_n70", "draft": draft, "head": {"sha": "0a1b11", "ref": "kagari/issue-7"},
-                   "base": {"ref": "main"}}
+                   "base": {"ref": "main", "sha": "base123"}}
         self.comments = [{"id": 1, "user": {"login": "runner"}, "body": OLD_REPORT},
                          {"id": 5, "user": {"login": "runner"}, "body": OLD_REQUEST}]
         self.pr_reads = 0
@@ -241,7 +241,7 @@ class SkipTest(UpdateCase):
 
     def test_unknown_that_settles_is_used(self):  # AC7
         code, runner = self.update(states=("unknown", "unknown", "clean"))
-        self.assertEqual((code, runner.pr_reads, len(runner.commands("merge"))), (0, 5, 1))  # 3 reads, then the review's 2
+        self.assertEqual((code, runner.pr_reads, len(runner.commands("merge"))), (0, 4, 1))  # 3 reads, then the review's 1 (the diff comes from git, #655)
         self.assertEqual(runner.sleep.call_count, 2)
 
     def test_constants_are_the_specified_numbers(self):

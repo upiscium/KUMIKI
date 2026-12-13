@@ -26,7 +26,7 @@ class ReadyTest(unittest.TestCase):
             ("GET", "repos/o/r/issues?"): [implemented],
             ("GET", "repos/o/r/pulls?"): [{"number": 70}],
             ("DIFF", "repos/o/r/pulls/70"): "+def greet(): ...\n",
-            ("GET", "repos/o/r/pulls/70"): {"number": 70, "node_id": "PR_n70", "head": {"sha": "abc123"}},
+            ("GET", "repos/o/r/pulls/70"): {"number": 70, "node_id": "PR_n70", "head": {"sha": "abc123"}, "base": {"sha": "base123"}},
             ("GET", "user"): {"login": "runner"},
             ("GET", "repos/o/r/issues/70/comments"): [{"user": {"login": "runner"}, "body": report}],
             ("POST", "graphql"): ready,
