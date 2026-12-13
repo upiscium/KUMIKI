@@ -53,6 +53,15 @@ class OwnedJsonTest(unittest.TestCase):
         with open(os.path.join(HERE, "..", "..", "flake.nix"), encoding="utf-8") as handle:
             self.assertIn("nixosModules.kagari-mvi = import ./components/kagari-mvi/module.nix self;", handle.read())
 
+    def test_gh_package_is_in_the_system_and_the_unit_path(self):  # AC1, AC2
+        with open(os.path.join(HERE, "module.nix"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("environment.systemPackages = [ cfg.ghPackage ];", text)
+        self.assertRegex(text, r"lib\.makeBinPath \[[^\]]*\bcfg\.ghPackage\b")
+        self.assertNotIn("pkgs.gh ", text.split("binPath =")[1].split("\n")[0])
+        self.assertRegex(text, r"ghPackage = lib\.mkOption \{\s*type = lib\.types\.package;\s*default = pkgs\.gh;")
+        self.assertNotIn("claude", text.split("config = lib.mkIf")[1])
+
 
 class ModuleMatchesInstallTest(HostBase):
     def test_module_files_equal_what_install_writes_except_the_paths(self):  # AC2

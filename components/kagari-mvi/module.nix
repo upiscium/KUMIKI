@@ -1,13 +1,14 @@
 # NixOS module of KAGARI MVI (#504, ADR-0012 追補). What is owned comes from owned.json, which
 # kagari_mvi_owned.py writes: the imperative `install` is made from the same list (a test keeps both equal).
 # GitHub and Claude logins are not made here (README: kagari-runner's `gh`, kagari-agent's Claude).
+# `gh` is put in the system (ghPackage, the same one as in the unit's PATH) for that login; `claude` is not.
 self: { config, lib, pkgs, ... }:
 let
   cfg = config.services.kagari-mvi;
   owned = builtins.fromJSON (builtins.readFile ./owned.json);
   kumiki = "${self}";
   python = "${pkgs.python3}/bin/python3";
-  binPath = "/run/wrappers/bin:${lib.makeBinPath [ pkgs.git pkgs.gh pkgs.openssh pkgs.python3 pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.bash ]}:/run/current-system/sw/bin";
+  binPath = "/run/wrappers/bin:${lib.makeBinPath [ pkgs.git cfg.ghPackage pkgs.openssh pkgs.python3 pkgs.coreutils pkgs.gnugrep pkgs.gnused pkgs.bash ]}:/run/current-system/sw/bin";
   fill = text: builtins.replaceStrings
     [ "@KUMIKI@" "@PYTHON@" "@SLOTS@" "@INTERVAL@" "@API_BIND@" ]
     [ kumiki python (toString cfg.slots) (toString cfg.interval) cfg.apiBind ] text;
@@ -32,6 +33,12 @@ in {
       default = owned.limits.apiBindDefault;
       description = "HOST:PORT of the read-only API (/etc/kagari-mvi/api).";
     };
+    ghPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.gh;
+      defaultText = lib.literalExpression "pkgs.gh";
+      description = "The gh put in environment.systemPackages (for `sudo -iu kagari-runner gh auth login`) and in the unit's PATH.";
+    };
     targets = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -49,6 +56,7 @@ in {
     }) owned.users);
 
     systemd.tmpfiles.rules = map (d: "d ${d.path} ${d.mode} ${d.owner} ${d.group} -") owned.dirs;
+    environment.systemPackages = [ cfg.ghPackage ];
     security.sudo.extraConfig = owned.sudoers;
 
     environment.etc = (lib.mapAttrs' (path: text: lib.nameValuePair path { text = fill text; }) owned.etc) // {
