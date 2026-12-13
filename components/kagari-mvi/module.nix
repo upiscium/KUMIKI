@@ -48,6 +48,12 @@ in {
       defaultText = lib.literalExpression "[ pkgs.python3 ]";
       description = "Put in environment.systemPackages: kagari-agent's Claude runs in a login shell (sh -lc), which does not see the unit's PATH.";
     };
+    piPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      example = lib.literalExpression "pkgs.pi-coding-agent";
+      description = "Pi (#433), pinned by Nix. null: off. Else /etc/kagari-mvi/pi holds its absolute path and version, and an Issue with `### 実行役：pi` runs on it.";
+    };
     targets = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -68,7 +74,10 @@ in {
     environment.systemPackages = [ cfg.ghPackage ] ++ cfg.agentPackages;
     security.sudo.extraConfig = owned.sudoers;
 
-    environment.etc = (lib.mapAttrs' (path: text: lib.nameValuePair path { text = fill text; }) owned.etc) // {
+    environment.etc = (lib.mapAttrs' (path: text: lib.nameValuePair path { text = fill text; }) owned.etc)
+    // lib.optionalAttrs (cfg.piPackage != null) {
+      "kagari-mvi/pi".text = "${cfg.piPackage}/bin/pi\n${cfg.piPackage.version}\n";
+    } // {
       ${owned.targets}.text = lib.concatMapStrings (row: row + "\n") cfg.targets;
       ${owned.marker}.text = "managed by the NixOS module services.kagari-mvi; KUMIKI ${kumiki}\n";
     };

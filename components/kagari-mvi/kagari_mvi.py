@@ -26,6 +26,7 @@ from kagari_mvi_issue import (acceptance_criteria, allowed_protected, delegation
 from kagari_mvi_batch import work_once
 from kagari_mvi_limit import LimitSteps
 from kagari_mvi_orphan import orphan_branch
+from kagari_mvi_pi import PiSteps
 from kagari_mvi_parse import tail
 from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
@@ -45,7 +46,7 @@ PER_PAGE = 100
 quote_path = lambda value: urllib.parse.quote(value, safe="")  # noqa: E731
 
 
-class Worker(AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps):
+class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps):
     slots_path = slots.CONFIG  # the host's N (tests replace it)
 
     def __init__(self, repo: str, run: Runner = subprocess_runner,

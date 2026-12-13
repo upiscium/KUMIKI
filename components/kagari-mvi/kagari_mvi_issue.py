@@ -19,6 +19,14 @@ DECIDED_HEADING = re.compile(r"^#{2,6}[ \t]*(?:決定済み事項|Decided)[ \t]*
 DELEGATED_HEADING = re.compile(r"^#{2,6}[ \t]*(?:委任する判断|Delegated decisions)[ \t]*$", re.M | re.I)
 
 
+EXECUTOR_PI = re.compile(r"^#{2,6}[ \t]*(?:実行役|Executor)[ \t]*[:：][ \t]*pi[ \t]*$", re.M | re.I)
+
+
+def executor(body: Optional[str]) -> str:
+    """Who implements the Issue (#433): "pi" only with a `### 実行役：pi` heading, else "claude"."""
+    return "pi" if EXECUTOR_PI.search(body or "") else "claude"
+
+
 def delegation(body: Optional[str]) -> Optional[Dict[str, List[str]]]:
     """The Issue's declared decisions (HDC R1, #519), read from the body only.
 
