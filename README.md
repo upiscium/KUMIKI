@@ -52,8 +52,6 @@ See [components/kagari-mvi/README.md](components/kagari-mvi/README.md). NixOS ho
 
 See [docs/source-collaboration.md](docs/source-collaboration.md) and [docs/source-authority-locator.md](docs/source-authority-locator.md).
 
-The name `templates-source` is kept on purpose, by the decision in ADR-0015.
-
 ## Tests and CI
 
 ```sh

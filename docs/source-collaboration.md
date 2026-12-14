@@ -17,7 +17,7 @@ nix build --no-link --print-out-paths \
 Pin the resulting store path and reviewed revision in maintainer-controlled
 configuration **outside** the Task worktree. A change to pinned code is an
 activation/deployment step, distinct from normal source development. Codex must invoke that exact absolute
-`/nix/store/<approved-output>/bin/templates-source` path, with the Task worktree
+`/nix/store/<approved-output>/bin/kumiki-guard` path, with the Task worktree
 passed only as data. It must not resolve the authority from the Task branch, a
 moving tag, the live `flake.nix`, or an environment variable set by the Task.
 The package substitutes its Git revision into the installed Python policy as the
@@ -32,12 +32,12 @@ user-owned Unix `SSH_AUTH_SOCK` is retained for canonical SSH-origin authenticat
 The canonical commands (shown with a placeholder for that absolute store path) are:
 
 ```sh
-<trusted-bin>/templates-source --worktree <task-worktree> publication-check <issue>
-<trusted-bin>/templates-source --worktree <task-worktree> commit <issue> <scope-digest> "<message>"
-<trusted-bin>/templates-source --worktree <task-worktree> push <issue> <expected-head>
-<trusted-bin>/templates-source --worktree <task-worktree> pr-create <issue>
-<trusted-bin>/templates-source --worktree <task-worktree> pr-create <issue> --nonclosing
-<trusted-bin>/templates-source --worktree <task-worktree> checkpoint <issue> <pr> <expected-head> "<body>"
+<trusted-bin>/kumiki-guard --worktree <task-worktree> publication-check <issue>
+<trusted-bin>/kumiki-guard --worktree <task-worktree> commit <issue> <scope-digest> "<message>"
+<trusted-bin>/kumiki-guard --worktree <task-worktree> push <issue> <expected-head>
+<trusted-bin>/kumiki-guard --worktree <task-worktree> pr-create <issue>
+<trusted-bin>/kumiki-guard --worktree <task-worktree> pr-create <issue> --nonclosing
+<trusted-bin>/kumiki-guard --worktree <task-worktree> checkpoint <issue> <pr> <expected-head> "<body>"
 ```
 
 `just source::*` is deliberately **disabled**. Its `Justfile`, module and live Python
@@ -78,7 +78,7 @@ mutation, and destructive cleanup are outside this surface.
 
 ## Scope digest
 
-`templates-source publication-check` deterministically describes the complete current source
+`kumiki-guard publication-check` deterministically describes the complete current source
 change set and prints a SHA-256 `scope_digest`.
 
 The digest binds:
@@ -90,7 +90,7 @@ The digest binds:
 - every changed/untracked path;
 - deletion state or file mode/size/content digest.
 
-Review the returned path inventory before committing. `templates-source commit` recomputes the
+Review the returned path inventory before committing. `kumiki-guard commit` recomputes the
 manifest and refuses to prepare a commit if the digest changed.
 
 The commit path also runs:
@@ -164,13 +164,13 @@ approval ceremony and does not authorize direct/default-branch publication.
 
 ## Push and Draft PR
 
-`templates-source push` accepts an exact expected HEAD. It is idempotent when the remote branch
+`kumiki-guard push` accepts an exact expected HEAD. It is idempotent when the remote branch
 already equals that HEAD, and otherwise permits only a normal fast-forward branch push.
 It also requires exactly one canonical GitHub push destination (including any configured
 `pushurl`) and sends to that validated URL rather than resolving `origin` again.
 Git URL rewrite rules that would re-interpret this validated destination fail closed.
 
-`templates-source pr-create` requires the remote branch to equal local HEAD. It creates a
+`kumiki-guard pr-create` requires the remote branch to equal local HEAD. It creates a
 same-repository Draft PR against `main`, or adopts the one exact existing Draft PR for
 that branch. It scans **all** pages of repository PRs across open, closed and
 merged states, re-observes before creation and after a create attempt (including
@@ -201,7 +201,7 @@ does not activate it.
 
 ## Checkpoints
 
-`templates-source checkpoint` verifies the exact open PR, branch, repository, base, remote HEAD,
+`kumiki-guard checkpoint` verifies the exact open PR, branch, repository, base, remote HEAD,
 and local HEAD before posting.
 
 The command adds a deterministic hidden marker to the comment. It scans all
@@ -220,7 +220,7 @@ tool logs.
 
 ## Bootstrap
 
-The initial `source::*` landing was bootstrapped by the former Templates repository's Issue #215 (the source of record is now KUMIKI; the `templates-source` name is kept by ADR-0015).
+The initial `source::*` landing was bootstrapped by the former Templates repository's Issue #215 (the source of record is now KUMIKI; the Guard is named `kumiki-guard` (renamed by ADR-0015)).
 Issue #219 installed the fixed source executor; #220 introduced the earlier
 permanent seven-path deny-list. [ADR-0003](adr/0003-self-hosted-development-and-recovery.md)
 and Issue #257 replace that restriction with a **stable-executor + self-hostable

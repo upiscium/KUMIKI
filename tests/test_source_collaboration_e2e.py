@@ -171,7 +171,7 @@ class SourceCollaborationE2ETest(unittest.TestCase):
             launcher_template = launcher_template.replace(
                 marker, self._shell_literal_contents(value)
             )
-        self.launcher = bin_dir / "templates-source"
+        self.launcher = bin_dir / "kumiki-guard"
         self.launcher.write_text(launcher_template, encoding="utf-8")
         self.launcher.chmod(0o755)
 
