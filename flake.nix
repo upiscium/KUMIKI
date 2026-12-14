@@ -1,5 +1,5 @@
 {
-  description = "upiscium's env templates";
+  description = "KUMIKI: KAGARI MVI and the Source Guard";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
