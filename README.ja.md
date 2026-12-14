@@ -46,7 +46,7 @@ nix develop
 
 ## KAGARI MVI
 
-[components/kagari-mvi/README.md](components/kagari-mvi/README.md) を見てください。ホストでは NixOS module `nixosModules.kagari-mvi` で動かします。
+[components/kagari-mvi/README.md](components/kagari-mvi/README.md) を見てください。NixOS のホストでは module `nixosModules.kagari-mvi` を、それ以外のホストでは命令的な `install` を使います（その README を参照）。
 
 ## Source Guard
 

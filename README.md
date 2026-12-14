@@ -46,7 +46,7 @@ Do not install or pin a separate repository-local `just` binary. Keep required d
 
 ## KAGARI MVI
 
-See [components/kagari-mvi/README.md](components/kagari-mvi/README.md). Hosts run it through the NixOS module `nixosModules.kagari-mvi`.
+See [components/kagari-mvi/README.md](components/kagari-mvi/README.md). NixOS hosts use the module `nixosModules.kagari-mvi`; other hosts use the imperative `install` (see that README).
 
 ## Source Guard
 
