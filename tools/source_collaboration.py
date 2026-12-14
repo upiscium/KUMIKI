@@ -434,7 +434,7 @@ def private_index_git(root_: Path, index: Path, *args: str, check: bool = True):
 
 def index_tree_from_bytes(root_: Path, data: bytes) -> str:
     """Inspect an immutable snapshot, never ask Git to write to a held index.lock."""
-    with tempfile.TemporaryDirectory(prefix="templates-source-snapshot-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="kumiki-guard-snapshot-", dir="/tmp") as directory:
         index = Path(directory) / "index"
         index.write_bytes(data)
         out = private_index_git(root_, index, "write-tree", check=False)
@@ -469,7 +469,7 @@ def stage_source_scope(root_: Path, value: dict[str, Any]) -> dict[str, str]:
 
 def reviewed_tree(root_: Path, value: dict[str, Any], blobs: dict[str, str]) -> tuple[str, bytes]:
     """Construct the reviewed tree independently of the mutable worktree index."""
-    with tempfile.TemporaryDirectory(prefix="templates-source-index-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="kumiki-guard-index-", dir="/tmp") as directory:
         index = Path(directory) / "index"
 
         private_index_git(root_, index, "read-tree", value["head"])
@@ -492,7 +492,7 @@ def update_task_ref(root_: Path, common: Path, ref: str, old: str, new: str):
     """Use Git's ref CAS without borrowing this worktree's locked HEAD/reflog."""
     if not common.is_absolute() or common.is_symlink() or not common.is_dir():
         raise GuardError("common Git reference directory is unavailable")
-    with tempfile.TemporaryDirectory(prefix="templates-source-ref-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="kumiki-guard-ref-", dir="/tmp") as directory:
         scratch = Path(directory)
         # A detached scratch HEAD shares only the common object/reference store.
         # Git update-ref would otherwise try to take this worktree's HEAD.lock
@@ -502,7 +502,7 @@ def update_task_ref(root_: Path, common: Path, ref: str, old: str, new: str):
         env = trusted_environment()
         env["GIT_COMMON_DIR"] = str(common)
         return run(root_, "git", *GIT_OPTIONS, "--git-dir", str(scratch),
-                   "update-ref", "-m", "templates-source: guarded commit",
+                   "update-ref", "-m", "kumiki-guard: guarded commit",
                    ref, new, old, check=False, env=env)
 
 
@@ -736,7 +736,7 @@ def isolated_transport(root_: Path):
     object_format = git(root_, "rev-parse", "--show-object-format").stdout.strip()
     if object_format not in {"sha1", "sha256"}:
         raise GuardError("source object format is unsupported")
-    with tempfile.TemporaryDirectory(prefix="templates-source-transport-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="kumiki-guard-transport-", dir="/tmp") as directory:
         scratch = Path(directory)
         template = scratch / "empty-template"
         template.mkdir()

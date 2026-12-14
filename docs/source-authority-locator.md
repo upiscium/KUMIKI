@@ -7,11 +7,11 @@
 
 ## Problem and trust model
 
-The real `templates-source` executable lives at a reviewed,
+The real `kumiki-guard` executable lives at a reviewed,
 **immutable Nix-store output**, not in a candidate Task checkout. An ordinary
 Task may edit a newer `tools/source_collaboration.py` as data, but it must not
 choose the policy that judges its publication. Hard-coding store paths in every
-Task handoff is inconvenient; looking up `templates-source` in `PATH`, a
+Task handoff is inconvenient; looking up `kumiki-guard` in `PATH`, a
 task-supplied environment variable, mutable `flake.nix` or `Justfile` would
 destroy the separation.
 
@@ -42,11 +42,11 @@ An illustrative JSON object is:
   "repository": "upiscium/Templates",
   "repository_id": 1183254623,
   "revision": "<full reviewed 40-hex Git revision>",
-  "output_path": "/nix/store/<32-char-store-id>-templates-source-collaboration",
+  "output_path": "/nix/store/<32-char-store-id>-kumiki-source-guard",
   "locator_path": "/nix/store/<32-char-store-id>-kumiki-source-authority-locator/bin/kumiki-source",
   "locator_sha256": "<64 lowercase hex SHA-256 of the approved locator executable>",
-  "launcher_sha256": "<64 lowercase hex SHA-256 of bin/templates-source>",
-  "policy_sha256": "<64 lowercase hex SHA-256 of lib/templates-source/source_collaboration.py>"
+  "launcher_sha256": "<64 lowercase hex SHA-256 of bin/kumiki-guard>",
+  "policy_sha256": "<64 lowercase hex SHA-256 of lib/kumiki-guard/source_collaboration.py>"
 }
 ```
 
@@ -75,7 +75,7 @@ The locator checks:
 
 - canonical absolute descriptor/store paths, schema and exact repository;
 - an exact host-approved `/nix/store/<hash>-kumiki-source-authority-locator/bin/kumiki-source` identity and SHA-256, in addition to the separately approved source executor output;
-- exactly one `/nix/store/<hash>-templates-source-collaboration` output;
+- exactly one `/nix/store/<hash>-kumiki-source-guard` output;
 - root-owned, regular, non-writable-by-other launcher/policy and ancestors;
 - SHA-256 identity of the **locator**, source launcher and installed policy;
 - exact approved revision matching the installed `TRUSTED_SOURCE_BASE`;
@@ -104,7 +104,7 @@ and installed the reference in `/nix/store`:
 ```
 
 The locator verifies the static host descriptor and then calls the
-**absolute reviewed Nix-store launcher**; the existing `templates-source`
+**absolute reviewed Nix-store launcher**; the existing `kumiki-guard`
 enforces Issue/branch/manifest/index/remote/PR authority. The proposed
 selector does not provide any merge, force push, reset, cleanup, host
 configuration mutation, or unguarded publication action. Candidate

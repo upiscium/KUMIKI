@@ -24,22 +24,22 @@
             ];
           };
           packages = {
-            source-collaboration = pkgs.runCommand "templates-source-collaboration" {
-            meta.mainProgram = "templates-source";
+            source-collaboration = pkgs.runCommand "kumiki-source-guard" {
+            meta.mainProgram = "kumiki-guard";
           } ''
-            mkdir -p "$out/bin" "$out/lib/templates-source"
-            substitute ${./tools/source_collaboration.py} "$out/lib/templates-source/source_collaboration.py" \
+            mkdir -p "$out/bin" "$out/lib/kumiki-guard"
+            substitute ${./tools/source_collaboration.py} "$out/lib/kumiki-guard/source_collaboration.py" \
               --replace-fail '@TRUSTED_SOURCE_BASE@' '${trustedRevision}' \
               --replace-fail '@TRUSTED_GIT@' '${pkgs.git}/bin/git' \
               --replace-fail '@TRUSTED_GH@' '${pkgs.gh}/bin/gh' \
               --replace-fail '@TRUSTED_PATH@' '${nixpkgs.lib.makeBinPath [ pkgs.git pkgs.gh pkgs.openssh pkgs.python3 ]}' \
               --replace-fail '#!/usr/bin/env python3' '#!${pkgs.python3}/bin/python3 -I'
-            substitute ${./tools/source_publication_launcher.sh} "$out/bin/templates-source" \
+            substitute ${./tools/source_publication_launcher.sh} "$out/bin/kumiki-guard" \
               --replace-fail '@PYTHON@' '${pkgs.python3}/bin/python3' \
-              --replace-fail '@PAYLOAD@' "$out/lib/templates-source/source_collaboration.py" \
+              --replace-fail '@PAYLOAD@' "$out/lib/kumiki-guard/source_collaboration.py" \
               --replace-fail '@PATH@' '${nixpkgs.lib.makeBinPath [ pkgs.git pkgs.gh pkgs.openssh pkgs.python3 ]}'
-            chmod 755 "$out/lib/templates-source/source_collaboration.py"
-            chmod 755 "$out/bin/templates-source"
+            chmod 755 "$out/lib/kumiki-guard/source_collaboration.py"
+            chmod 755 "$out/bin/kumiki-guard"
           '';
           # This is only a distributable host-owned locator candidate. Building
           # it from a Task checkout must never imply activating it as authority.

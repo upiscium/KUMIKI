@@ -31,7 +31,7 @@ class SourceAuthorityLocatorTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.store = self.root / "nix" / "store"
         self.store.mkdir(parents=True)
-        self.output = self.store / ("a" * 32 + "-templates-source-collaboration")
+        self.output = self.store / ("a" * 32 + "-kumiki-source-guard")
         self.launcher = self.output / locator.LAUNCHER_RELATIVE
         self.policy = self.output / locator.POLICY_RELATIVE
         self.locator_output = self.store / ("b" * 32 + "-kumiki-source-authority-locator")
@@ -240,6 +240,26 @@ class SourceAuthorityLocatorTest(unittest.TestCase):
         with mock.patch.object(locator, "DEFAULT_STORE", self.store):
             self.blocked("untrusted authority directory")
 
+    def test_locator_constants_use_guard_names(self) -> None:
+        self.assertEqual(locator.LAUNCHER_RELATIVE, Path("bin/kumiki-guard"))
+        self.assertEqual(locator.POLICY_RELATIVE,
+                         Path("lib/kumiki-guard/source_collaboration.py"))
+        self.assertTrue(locator.OUTPUT_RE.fullmatch("a" * 32 + "-kumiki-source-guard"))
+        self.assertIsNone(locator.OUTPUT_RE.fullmatch("a" * 32 + "-templates-source-collaboration"))
+
+    def test_old_guard_name_rejected(self) -> None:
+        self.data["output_path"] = str(self.store / ("a" * 32 + "-templates-source-collaboration"))
+        self.persist()
+        self.blocked("not the pinned Nix-store package")
+
+    def test_flake_names_guard_and_keeps_attributes(self) -> None:
+        text = (Path(__file__).resolve().parents[1] / "flake.nix").read_text()
+        self.assertIn('source-collaboration = pkgs.runCommand "kumiki-source-guard"', text)
+        self.assertIn('"$out/bin/kumiki-guard"', text)
+        self.assertIn('"$out/lib/kumiki-guard/source_collaboration.py"', text)
+        self.assertIn("source-authority-locator", text)
+        self.assertNotIn("templates-source", text)
+
     def test_nix_output_wrong_suffix_rejected(self) -> None:
         self.data["output_path"] = str(self.store / ("a" * 32 + "-wrong"))
         self.persist()
@@ -247,7 +267,7 @@ class SourceAuthorityLocatorTest(unittest.TestCase):
 
     def test_nix_output_outside_fixed_store_rejected(self) -> None:
         self.data["output_path"] = str(self.root / "other" /
-                                      ("a" * 32 + "-templates-source-collaboration"))
+                                      ("a" * 32 + "-kumiki-source-guard"))
         self.persist()
         self.blocked("not the pinned Nix-store package")
 

@@ -85,6 +85,7 @@
 - 段階 4e（#670）：`tools/` の v4 の系統 73 ファイル（`kagari_v010_*`・`kagari_v4_*`・`kagari_vnext_*`・`_kagari_vnext_claude_r6b_*`・`kagari_metadata_v2_*`・`kagari_loopback_*`・`kagari_task_model_*`）、`nix/`（全体）、`components/agent-core-v4/`（全体）を削除し、`flake.nix` の `kagari-rc`・`kagari-candidate`・`kagari`・`kagari-control`・`kagari-metadata-v2-host` の出力（`optionalAttrs … isLinux` の塊）を外した。`packages` は `source-collaboration`・`source-authority-locator` だけで、`devShells`・`nixosModules.kagari-mvi` は残る。[`docs/kagari-v010-ga-bounded-qualification.json`](https://github.com/upiscium/KUMIKI/blob/v0.3.0/docs/kagari-v010-ga-bounded-qualification.json) などは段階 6 で扱う。これで**段階 4 は完了**。PR は #672。
 - 段階 5（2026-12-13）：`.automation`・`.opencode`（と `AGENTS.md`・`opencode.json`）を、各リポジトリの Issue と PR で削除した（D4。移行はしない）：HIBIKI#40・KASANE#145・blog-upiscium-dev#38。
 - 決定した点 2 の実施（2026-12-14、#683）：ワークフローを `.github/workflows/template-ci.yml`（`Template CI`）から `.github/workflows/kumiki-ci.yml`（`KUMIKI CI`）に改名した。ジョブ名（`python-contracts`・`contract-support`・`contracts`）と ruleset は、変えていない。
+- 決定した点 1 の改定（2026-12-14、User の決定、#684）：Guard の名前を改めた。実行ファイルは `kumiki-guard`、derivation は `kumiki-source-guard`、ライブラリは `lib/kumiki-guard/`。flake の出力の属性名と、Locator（`kumiki-source`）は変えない。Locator は古い名前の Guard を受け付けない。固定した Guard の再固定は、merge の後に、User の承認を得て 1 回で行う。
 
 ## Consequences
 - `docs/adr/README.md` に、この ADR の行を足す。
