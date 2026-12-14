@@ -52,7 +52,7 @@ nix develop
 
 [docs/source-collaboration.md](docs/source-collaboration.md) と [docs/source-authority-locator.md](docs/source-authority-locator.md) を見てください。
 
-名前 `templates-source` とワークフロー名 `Template CI` は、ADR-0015 の決定で意図して残しています。
+名前 `templates-source` は、ADR-0015 の決定で意図して残しています。
 
 ## Tests and CI（テストと CI）
 
@@ -63,7 +63,7 @@ python3 tools/ci_contract_runner.py run --shard 0
 nix flake check --all-systems --no-build
 ```
 
-必須の検査は `contracts` です。
+ワークフローは `KUMIKI CI`（`.github/workflows/kumiki-ci.yml`）です。必須の検査は `contracts` です。
 
 ## ADRs
 

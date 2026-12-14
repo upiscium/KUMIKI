@@ -52,7 +52,7 @@ See [components/kagari-mvi/README.md](components/kagari-mvi/README.md). NixOS ho
 
 See [docs/source-collaboration.md](docs/source-collaboration.md) and [docs/source-authority-locator.md](docs/source-authority-locator.md).
 
-The name `templates-source` and the workflow name `Template CI` are kept on purpose, by the decision in ADR-0015.
+The name `templates-source` is kept on purpose, by the decision in ADR-0015.
 
 ## Tests and CI
 
@@ -63,7 +63,7 @@ python3 tools/ci_contract_runner.py run --shard 0
 nix flake check --all-systems --no-build
 ```
 
-The required check is `contracts`.
+The workflow is `KUMIKI CI` (`.github/workflows/kumiki-ci.yml`). The required check is `contracts`.
 
 ## ADRs
 

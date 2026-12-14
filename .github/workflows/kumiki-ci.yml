@@ -1,4 +1,4 @@
-name: Template CI
+name: KUMIKI CI
 
 on:
   pull_request:

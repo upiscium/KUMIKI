@@ -11,7 +11,7 @@ from tools import ci_contract_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 
-WORKFLOW = ROOT / ".github" / "workflows" / "template-ci.yml"
+WORKFLOW = ROOT / ".github" / "workflows" / "kumiki-ci.yml"
 TOOL_PARSERS = {
     "ci_contract_runner": ci_contract_runner.build_parser,
 }
@@ -118,7 +118,7 @@ def check_workflow_commands(text: str) -> int:
 
 class CiContractTest(unittest.TestCase):
     def test_ci_covers_all_generated_language_adapters(self) -> None:
-        workflow = (ROOT / ".github" / "workflows" / "template-ci.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "kumiki-ci.yml").read_text(encoding="utf-8")
         self.assertIn("python3 tools/ci_contract_runner.py verify", workflow)
         self.assertIn("shard: [0]", workflow)
         self.assertIn("python3 tools/ci_contract_runner.py run", workflow)
@@ -130,8 +130,17 @@ class CiContractTest(unittest.TestCase):
         self.assertIn('test "$PYTHON_RESULT" = success', workflow)
         self.assertIn('test "$SUPPORT_RESULT" = success', workflow)
 
+    def test_workflow_renamed_to_kumiki_ci(self) -> None:
+        workflows = ROOT / ".github" / "workflows"
+        self.assertFalse((workflows / "template" "-ci.yml").exists())
+        text = (workflows / "kumiki-ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "name: KUMIKI CI")
+        self.assertNotIn("Template" " CI", text)
+        jobs = re.findall(r"^  ([a-z][a-z-]*):\s*$", text.split("\njobs:\n", 1)[1], re.M)
+        self.assertEqual(jobs, ["python-contracts", "contract-support", "contracts"])
+
     def test_ci_has_read_only_repository_permission(self) -> None:
-        workflow = (ROOT / ".github" / "workflows" / "template-ci.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "kumiki-ci.yml").read_text(encoding="utf-8")
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
 
