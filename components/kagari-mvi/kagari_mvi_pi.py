@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -172,12 +173,17 @@ class PiSteps:
         write. Like /srv/kagari/wt (setgid), the group comes from the parent; the owner is the runner."""
         self.remove_agent_dir(agent_dir)
         os.makedirs(agent_dir, mode=0o770)
-        os.chmod(agent_dir, 0o770)  # makedirs' mode is cut by umask
+        # makedirs' mode is cut by umask. Keep the setgid bit the dir inherits from the shared parent: a plain 0o770
+        # drops it, and the files below then get the runner's own group, which kagari-agent cannot read (EACCES).
+        os.chmod(agent_dir, 0o770 | (os.stat(agent_dir).st_mode & stat.S_ISGID))
+        group = os.stat(agent_dir).st_gid
         for name, data in (("models.json", models_json()), ("settings.json", settings_json())):
             path = os.path.join(agent_dir, name)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(data, indent=2))
             os.chmod(path, 0o660)
+            if os.stat(path).st_gid != group:  # the dir's group (kagari), whatever setgid did
+                os.chown(path, -1, group)
 
     @staticmethod
     def remove_agent_dir(agent_dir: str) -> None:
