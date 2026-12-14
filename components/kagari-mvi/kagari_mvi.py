@@ -26,6 +26,7 @@ from kagari_mvi_issue import (acceptance_criteria, allowed_protected, delegation
 from kagari_mvi_batch import work_once
 from kagari_mvi_limit import LimitSteps
 from kagari_mvi_orphan import orphan_branch
+from kagari_mvi_overlap import notify_overlap
 from kagari_mvi_pi import PiSteps
 from kagari_mvi_parse import tail
 from kagari_mvi_push import push_branch
@@ -303,6 +304,7 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
                 push_branch(self, workdir, clone, number)
                 stage = "draft-pr"
                 pr = self.create_draft_pr(issue, base)
+                notify_overlap(self, workdir, pr)
                 stage = "report"
                 self.comment(pr["number"], report(test, code, output, outcome, sha, protected)
                              + decl.report(self.declared, self.used))
