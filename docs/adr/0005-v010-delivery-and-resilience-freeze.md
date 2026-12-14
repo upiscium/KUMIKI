@@ -120,7 +120,7 @@ disk bound as **LOW priority, acceptable for KAGARI v0.1.0 when documented**.
 The current 35-second timeout and post-write 3 MiB Evidence rejection
 remain unchanged. Temporary write-time disk usage may exceed 3 MiB; this
 unproven resource-consumption risk is disclosed under
-[Known Limitations](../kagari-v010-known-limitations.md) and tracked for a
+[Known Limitations](https://github.com/upiscium/KUMIKI/blob/v0.3.0/docs/kagari-v010-known-limitations.md) and tracked for a
 later release in [Issue #276](https://github.com/upiscium/Templates/issues/276).
 
 This is a targeted deferral, not a change to Task integrity, a production

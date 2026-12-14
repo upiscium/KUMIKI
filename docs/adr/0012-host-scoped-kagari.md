@@ -57,7 +57,7 @@ KAGARI は 1 ホストに 1 回導入する。リポジトリには導入しな�
 `register` が対象のリポジトリに行うのは、ラベルの作成だけとする。ファイルを置かない（ADR-0002 K3、kagari-mvi の README「既知の限界」）。Claude の設定は、`--restricted` によって読み込ませない。`.claude/settings.local.json` を commit しているリポジトリは対象にできない。現在は、`run-once` が Claude を起動する前に検出して `blocked` にする（README）。`register` でこの前提を診断するのは、この ADR が新たに決めること。
 
 ### D6 — 旧方式は凍結する
-リポジトリごとの導入器（`tools/kagari_bootstrap.py`、`docs/kagari-external-bootstrap.md`、`docs/agent-core-admin.md`、リポジトリ内の `.kagari`）は、この ADR で**新たに**凍結する。新しい作業は行わず、コードと文書は残す。削除は、別の判断と Issue で行う。コードを消さないので、いつでも戻せる。ADR-0002 K1〜K4 のうち、Project を対象とする記述は、旧方式の契約として残る。
+リポジトリごとの導入器（`tools/kagari_bootstrap.py`、[`docs/kagari-external-bootstrap.md`](https://github.com/upiscium/KUMIKI/blob/v0.3.0/docs/kagari-external-bootstrap.md)、[`docs/agent-core-admin.md`](https://github.com/upiscium/KUMIKI/blob/v0.3.0/docs/agent-core-admin.md)、リポジトリ内の `.kagari`）は、この ADR で**新たに**凍結する。新しい作業は行わず、コードと文書は残す。削除は、別の判断と Issue で行う。コードを消さないので、いつでも戻せる。ADR-0002 K1〜K4 のうち、Project を対象とする記述は、旧方式の契約として残る。
 
 ## Consequences
 
