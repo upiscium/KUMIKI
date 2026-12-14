@@ -1,6 +1,7 @@
 """Tests for Pi as the executor of an Issue (#433): the extension's decision, pinned version, argv, outcome."""
 import json
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -169,6 +170,23 @@ class DirsTest(unittest.TestCase):  # AC1, AC2
             for path in (guard, agent):
                 steps.remove_agent_dir(path)
                 self.assertFalse(os.path.lexists(path))
+
+    def test_agent_dir_keeps_the_shared_parents_setgid_so_the_agent_can_read_its_files(self):
+        # caspar (2026-12-13): a plain chmod 0o770 dropped setgid, the files got kagari-runner's own group, and Pi
+        # (kagari-agent) failed with EACCES on settings.json and "Unknown provider". The parent is setgid, like wt.
+        steps = pi.PiSteps()
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = os.path.join(tmp, "wt")
+            os.mkdir(parent)
+            os.chmod(parent, 0o2770)
+            agent = os.path.join(parent, "w.pi-agent")
+            steps.write_agent_dir(agent)
+            self.assertTrue(os.stat(agent).st_mode & stat.S_ISGID)
+            self.assertEqual(os.stat(agent).st_gid, os.stat(parent).st_gid)
+            for name in os.listdir(agent):
+                self.assertEqual(os.stat(os.path.join(agent, name)).st_gid, os.stat(agent).st_gid, name)
+                self.assertEqual(os.stat(os.path.join(agent, name)).st_mode & 0o777, 0o660, name)
+            steps.remove_agent_dir(agent)
 
     def test_a_run_uses_both_dirs_and_removes_them(self):
         seen = {}
