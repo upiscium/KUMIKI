@@ -3,7 +3,7 @@
 ADR-0012 D2: users, group, directories and modes, sudoers, the units and /etc/kagari-mvi/*. The imperative
 `install` (kagari_mvi_host.py) reads the constants and `texts`; `spec()` is the same list with placeholders
 (@KUMIKI@, @PYTHON@, @SLOTS@, @INTERVAL@, @API_BIND@), written to owned.json (`python3 kagari_mvi_owned.py`),
-which nix/kagari-mvi-module.nix reads. A test keeps owned.json equal to `spec()` and to what `install` makes.
+which components/kagari-mvi/module.nix reads. A test keeps owned.json equal to `spec()` and to what `install` makes.
 """
 from __future__ import annotations
 
