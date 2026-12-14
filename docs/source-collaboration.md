@@ -1,7 +1,7 @@
-# Guarded Templates source collaboration
+# Guarded KUMIKI source collaboration
 
-Templates source-development worktrees use a source-publication authority installed
-**outside** the mutable Task worktree. This exists so AgentCore can be developed
+KUMIKI source-development worktrees use a source-publication authority installed
+**outside** the mutable Task worktree. This exists so KUMIKI can be developed
 without fabricating consumer Task State or reusing legacy maintenance/publication
 lifecycle authority.
 
@@ -11,7 +11,7 @@ revision**, not the mutable Task checkout, into the Nix store. For example, with
 
 ```sh
 nix build --no-link --print-out-paths \
-  'github:upiscium/Templates/<approved-full-revision>#source-collaboration'
+  'github:upiscium/KUMIKI/<approved-full-revision>#source-collaboration'
 ```
 
 Pin the resulting store path and reviewed revision in maintainer-controlled
@@ -48,9 +48,9 @@ requires independent review, a new approved revision, and a new pinned store pat
 
 ## Authority boundary
 
-The commands are for the canonical `upiscium/Templates` repository only. Supported
+The commands are for the canonical `upiscium/KUMIKI` repository only. Supported
 GitHub SSH/HTTPS origins are matched by case-insensitive owner/repository identity
-(including `https://github.com/uPiscium/Templates.git`); other hosts, URL forms,
+(including `https://github.com/uPiscium/KUMIKI.git`); other hosts, URL forms,
 and repositories are rejected. No shared `origin` configuration is rewritten.
 
 They require:
@@ -220,7 +220,7 @@ tool logs.
 
 ## Bootstrap
 
-The initial `source::*` landing was bootstrapped by Templates Issue #215.
+The initial `source::*` landing was bootstrapped by the former Templates repository's Issue #215 (the source of record is now KUMIKI; the `templates-source` name is kept by ADR-0015).
 Issue #219 installed the fixed source executor; #220 introduced the earlier
 permanent seven-path deny-list. [ADR-0003](adr/0003-self-hosted-development-and-recovery.md)
 and Issue #257 replace that restriction with a **stable-executor + self-hostable
@@ -238,5 +238,5 @@ Task branch nor its `flake.nix` chooses the trusted installed executable.
 `just source::*` continues to be inert. Ordinary source Tasks use the
 installed launcher rather than mutable recipes or unguarded raw Git writes.
 
-This bootstrap does not authorize publication or reuse of stale pre-v4 AgentCore
-implementation work.
+This bootstrap does not authorize publication or reuse of stale implementation work
+of the old AgentCore (removed by ADR-0015).
