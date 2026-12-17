@@ -405,9 +405,14 @@ class AgentSteps:
     def remove_leftover(self, path: str) -> None:
         """Delete an earlier attempt's directory (git may have half-removed it already)."""
         if os.path.exists(path):  # npm and others ignore umask 002: reopen the agent's dirs first
-            self.run(["sudo", "-n", "-u", self.agent_user, "-H", "--", "find", path, "-user", self.agent_user,
-                      "-type", "d", "-exec", "chmod", "u+rwx,g+rwx", "{}", ";"])  # ";": before find reads it
-            shutil.rmtree(path)
+            as_agent = ["sudo", "-n", "-u", self.agent_user, "-H", "--", "find", path, "-user", self.agent_user]
+            self.run(as_agent + ["-type", "d", "-exec", "chmod", "u+rwx,g+rwx", "{}", ";"])  # ";": before find reads it
+            try:  # the agent deletes what it owns (#688: pytest's 0700 .pytest_cache); the runner cannot
+                self.run(as_agent + ["-depth", "-delete"])
+            except CommandError as error:  # e.g. a directory that still holds the runner's files: rmtree is next
+                self.log("agent could not delete all it owns in %s: %s" % (path, error.output.strip()[-300:]))
+            if os.path.lexists(path):  # the agent may own the top directory itself
+                shutil.rmtree(path)
 
     def run_test(self, clone: str, worktree: str, number: int, test: str) -> Tuple[int, str]:
         """Re-run the test ourselves on a clean checkout of the commit (as the agent user)."""

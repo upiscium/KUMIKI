@@ -298,7 +298,7 @@ class RunOnceTest(unittest.TestCase):
             os.chmod(locked, 0)
             with mock.patch.object(ex.shutil, "rmtree"):  # keep it to run the real find on
                 self.assertEqual(self.run_worker(runner, workdir), 0)
-            find = next(args for args, _, _ in runner.calls if args[6:8] == ["find", leftover])
+            find = next(args for args, _, _ in runner.calls if args[6:8] == ["find", leftover] and "chmod" in args)
             subprocess.run([a for a in find[6:] if a not in ("-user", "kagari-agent")], check=True)
             self.assertEqual(os.stat(locked).st_mode & 0o770, 0o770)
             self.assertEqual(os.stat(os.path.join(locked, "inner")).st_mode & 0o070, 0o070)

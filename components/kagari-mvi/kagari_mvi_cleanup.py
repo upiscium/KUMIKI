@@ -18,6 +18,7 @@ from kagari_mvi_exec import SAFE_GIT, CommandError
 LEFTOVER = re.compile(r"^issue-(\d+)(?:\.verify|\.review)?$")
 BRANCH = re.compile(r"^kagari/issue-(\d+)$")
 SUFFIXES = ("", ".verify", ".review")
+FAILED_MARK = "kagari-mvi: cleanup failed (not blocked)."  # fixed: tells whether the Issue already has the comment
 
 
 class CleanupSteps:
@@ -31,7 +32,6 @@ class CleanupSteps:
         except (CommandError, OSError) as error:
             self.log("cleanup failed before any Issue: %s" % error)
             return 1
-        failed = 0
         for number in numbers:
             branch = "kagari/issue-%d" % number
             try:
@@ -44,11 +44,23 @@ class CleanupSteps:
                         continue
                     self.remove_merged(base, clone, number, branch)
             except (CommandError, OSError, ValueError) as error:  # one failure must not stop the rest
-                failed += 1
                 self.log("#%d cleanup failed: %s" % (number, error))
+                self.comment_failure_once(number, error)
                 continue
             self.log("#%d cleaned: %s merged" % (number, branch))
-        return 1 if failed else 0
+        return 0  # a cleanup failure alone is logged, commented once and retried; it never fails the service (#688)
+
+    def comment_failure_once(self, number: int, error: Exception) -> None:
+        """Say why on the Issue, the first time only; the next runs retry and only log."""
+        try:
+            comments: List[Dict[str, Any]] = self.api_pages(self.repo_path("/issues/%d/comments" % number))
+            if any(FAILED_MARK in (comment.get("body") or "") for comment in comments):
+                return
+            self.comment(number, "%s The branch or working directories of this merged Issue could not be deleted. "
+                         "Every run tries again; this comment is posted only once.\n\n```\n%s\n```"
+                         % (FAILED_MARK, str(error).replace("```", "'''")[-2000:]))
+        except Exception as failure:  # noqa: BLE001 - the other Issues matter more than the comment
+            self.log("#%d could not post the cleanup-failed comment: %s" % (number, failure))
 
     def leftover_numbers(self, base: str, clone: str) -> List[int]:
         """Working directories and local branches: a branch left by a failed run is retried."""
