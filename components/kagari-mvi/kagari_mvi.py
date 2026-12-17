@@ -33,7 +33,7 @@ from kagari_mvi_push import push_branch
 from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 from kagari_mvi_update_pr import UpdateSteps
-import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger, kagari_mvi_consts as consts  # noqa: E401
+import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger, kagari_mvi_consts as consts, kagari_mvi_secrets as secret  # noqa: E401
 import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_api as api, kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
@@ -273,6 +273,7 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
             reason = ("The Issue's `### 追加で許可する操作` section has lines that cannot be used: %s. "
                       "Write `- bash: <command>` lines (this Issue's run only), then approve again."
                       % "; ".join(bad[:5]))
+        reason = reason or secret.problem(issue.get("body"), self.secrets_dir, self.slug)  # names, and the host's file (#437)
         if reason is not None:
             self.add_labels(number, BLOCKED)
             kind, step = classify("start", None, reason)
@@ -299,7 +300,7 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
                 if not sha:
                     raise Blocked("Claude made no changes (status: %s)." % outcome["status"])
                 stage = "test"
-                code, output = self.run_test(clone, worktree, number, test)
+                code, output = self.run_test(clone, worktree, number, test, issue.get("body"))
                 stage = "push"
                 push_branch(self, workdir, clone, number)
                 stage = "draft-pr"
@@ -470,8 +471,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ledger.require_runner_user()
             return ledger.cli(args)
         if args.command == "api-serve": return api.serve()  # noqa: E701 - read-only, writes nothing (#611)
-        if args.command == "unregister":
-            return targets.unregister(args.target)
+        if args.command == "unregister": return targets.unregister(args.target)  # noqa: E701
         if args.command == "ensure-labels":
             worker = Worker(args.repo)
             created = worker.ensure_labels()

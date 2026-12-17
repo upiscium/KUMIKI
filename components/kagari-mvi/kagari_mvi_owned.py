@@ -15,6 +15,7 @@ from typing import Dict
 import kagari_mvi_api as api
 import kagari_mvi_consts as consts
 import kagari_mvi_interval as interval_mod
+import kagari_mvi_secrets as secrets
 import kagari_mvi_service as service
 import kagari_mvi_units as units
 
@@ -26,6 +27,8 @@ SLOTS = "/etc/kagari-mvi/slots"  # N, the agents allowed at once on this host (#
 API_SERVICE, API_CONF = units.API_SERVICE, api.CONFIG  # the read-only API (#611)
 MARKER = "/etc/kagari-mvi/nixos-module"  # made only by the NixOS module: the receipt is not used there
 DIRS = {"/srv/kagari": 0o750, "/srv/kagari/wt": 0o3770, "/srv/kagari/repos": 0o700, "/srv/kagari/logs": 0o700}
+# Secrets for tests (#437): only the NixOS module makes this directory; a human puts <owner>__<repo>.env in it.
+SECRETS_DIR = {"path": secrets.DIR, "mode": "700", "owner": RUNNER, "group": RUNNER}
 PYTHON = "/usr/bin/python3"
 JSON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "owned.json")
 SENTINEL = 424242  # stands for the interval while the timer text is made
@@ -53,7 +56,7 @@ def spec() -> dict:
         "group": GROUP,
         "users": [{"name": name, "shell": "/bin/bash", "extraGroups": [GROUP]} for name in (RUNNER, AGENT)],
         "dirs": [{"path": path, "mode": "%o" % mode, "owner": RUNNER, "group": GROUP} for path, mode in DIRS.items()],
-        "sudoers": made[SUDOERS],
+        "secretsDir": SECRETS_DIR, "sudoers": made[SUDOERS],
         "units": {os.path.basename(SERVICE): {"text": made[SERVICE], "wantedBy": []},
                   os.path.basename(TIMER): {"text": made[TIMER], "wantedBy": ["timers.target"]},
                   os.path.basename(API_SERVICE): {"text": made[API_SERVICE], "wantedBy": ["multi-user.target"]}},

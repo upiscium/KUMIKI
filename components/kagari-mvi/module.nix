@@ -70,7 +70,8 @@ in {
       value = { isNormalUser = true; createHome = true; group = u.name; shell = pkgs.bashInteractive; extraGroups = u.extraGroups; };
     }) owned.users);
 
-    systemd.tmpfiles.rules = map (d: "d ${d.path} ${d.mode} ${d.owner} ${d.group} -") owned.dirs;
+    # secretsDir (#437): the directory only. The files are put there by hand, never through the nix store.
+    systemd.tmpfiles.rules = map (d: "d ${d.path} ${d.mode} ${d.owner} ${d.group} -") (owned.dirs ++ [ owned.secretsDir ]);
     environment.systemPackages = [ cfg.ghPackage ] ++ cfg.agentPackages;
     security.sudo.extraConfig = owned.sudoers;
 

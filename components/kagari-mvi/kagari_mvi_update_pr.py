@@ -171,7 +171,7 @@ class UpdateSteps:
             return 0
         if test is None:
             raise Blocked("The Issue body has no test command to run on the merged commit.")
-        code, output = self.run_test(clone, worktree, number, test)
+        code, output = self.run_test(clone, worktree, number, test, issue.get("body"))  # secrets as in run-once (#437)
         if code != 0:  # nothing was pushed: the PR branch is as it was
             raise Blocked("%s\n\n```\n%s\n```" % (TEST_FAILS, tail(output).replace("```", "'''")))
         push_branch(self, workdir, clone, number)

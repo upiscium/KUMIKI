@@ -37,6 +37,12 @@
     "slotsMax": 16
   },
   "marker": "kagari-mvi/nixos-module",
+  "secretsDir": {
+    "group": "kagari-runner",
+    "mode": "700",
+    "owner": "kagari-runner",
+    "path": "/etc/kagari-mvi/secrets"
+  },
   "sudoers": "kagari-runner ALL=(kagari-agent) NOPASSWD: ALL\n",
   "targets": "kagari-mvi/targets",
   "units": {

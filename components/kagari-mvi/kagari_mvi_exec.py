@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import kagari_mvi_consts as consts
 import kagari_mvi_declared as decl
 import kagari_mvi_ledger as ledger
+import kagari_mvi_secrets as secret
 import kagari_mvi_tsumgi as tsumgi
 from kagari_mvi_shell import DENIED_COMMANDS
 from kagari_mvi_tsumgi import TSUMGI_MODEL, TSUMGI_URL  # noqa: F401 - used by callers and tests
@@ -209,13 +210,16 @@ class AgentSteps:
     def issue_prefix(self, number: int) -> str:
         return "%s:%s:" % (self.slug, number)
 
-    def as_agent(self, cwd: str, argv: List[str], mark: str, login: bool = True) -> List[str]:
-        """Run argv as the agent user; sudo resets the environment. `mark` becomes KAGARI_RUN."""
+    secrets_dir = secret.DIR  # where a human puts <owner>__<repo>.env (#437; tests replace it)
+
+    def as_agent(self, cwd: str, argv: List[str], mark: str, login: bool = True, stdin_env: bool = False) -> List[str]:
+        """Run argv as the agent user; sudo resets the environment. `mark` becomes KAGARI_RUN.
+        `stdin_env` (tests only): the shell first exports the `NAME=value` lines of its standard input (#437)."""
         env = ["KAGARI_RUN=" + mark, "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
                "GIT_TERMINAL_PROMPT=0"]
         if self.agent_config_dir:
             env.append("CLAUDE_CONFIG_DIR=%s" % self.agent_config_dir)
-        shell = ["sh", "-lc", AGENT_SCRIPT] if login else ["sh", "-c", TEST_SCRIPT]
+        shell = ["sh", "-lc", AGENT_SCRIPT] if login else ["sh", "-c", (secret.READ_ENV if stdin_env else "") + TEST_SCRIPT]
         return ["sudo", "-n", "-u", self.agent_user, "-H", "--", "env"] + env + shell + ["sh", cwd] + argv
 
     def run_agent(self, workdir: str, worktree: str, issue: Dict[str, Any],
@@ -414,20 +418,44 @@ class AgentSteps:
             if os.path.lexists(path):  # the agent may own the top directory itself
                 shutil.rmtree(path)
 
-    def run_test(self, clone: str, worktree: str, number: int, test: str) -> Tuple[int, str]:
-        """Re-run the test ourselves on a clean checkout of the commit (as the agent user)."""
+    def run_test(self, clone: str, worktree: str, number: int, test: str, body: Optional[str] = None) -> Tuple[int, str]:
+        """Re-run the test ourselves on a clean checkout of the commit (as the agent user).
+
+        With `### 秘密情報` in `body` (#437): the declared values go to this process only, on standard input;
+        the output comes back with them replaced, and the checkout is deleted as soon as the test ends."""
+        try:
+            values = secret.load(body, self.secrets_dir, self.slug)  # {} without a declaration
+        except secret.Problem as problem:  # nothing was run
+            raise Blocked(str(problem)) from None
         self.kill_agent_processes(prefix=self.issue_prefix(number))
         verify = worktree + ".verify"  # no leftover processes may write here now
         self.remove_leftover(verify)
         os.makedirs(verify)
         self.run(["git", "--git-dir", os.path.join(clone, ".git", "worktrees", "issue-%d" % number),
                   "--work-tree", verify] + SAFE_GIT + ["checkout", "-f", "HEAD", "--", "."])
+        mark = new_mark(self.slug, number, "test")
         try:
-            mark = new_mark(self.slug, number, "test")
-            return 0, self.run(self.as_agent(verify, [test, str(TEST_TIMEOUT)], mark, login=False),
-                               timeout=TEST_TIMEOUT + consts.OUTER_GRACE_SECONDS)
+            if not values:
+                return 0, self.run(self.as_agent(verify, [test, str(TEST_TIMEOUT)], mark, login=False),
+                                   timeout=TEST_TIMEOUT + consts.OUTER_GRACE_SECONDS)
+            argv = self.as_agent(verify, [test, str(TEST_TIMEOUT)], mark, login=False, stdin_env=True)
+            return 0, secret.redact(self.run(argv, input=secret.payload(values),
+                                             timeout=TEST_TIMEOUT + consts.OUTER_GRACE_SECONDS), values)
         except CommandError as error:
-            return error.code, error.output
+            return error.code, secret.redact(error.output, values)
+        finally:
+            if values:  # the test may have written them into the checkout: passed, failed or timed out
+                self.discard_verify(verify, mark, values)
+
+    def discard_verify(self, verify: str, mark: str, values: Dict[str, str]) -> None:
+        """Stop what the test left running and delete its checkout now; a failure is logged, and the next
+        run or cleanup-once deletes it (as in #688)."""
+        try:
+            self.kill_agent_processes(mark=mark)
+            self.remove_leftover(verify)
+        except Exception as error:  # noqa: BLE001 - the test result must still be returned
+            self.log("could not delete %s after a test with secrets: %s" % (
+                verify, secret.redact(str(getattr(error, "output", "") or error), values).strip()[-300:]))
 
 REVIEW_RULES = """You are an independent reviewer of one pull request (KAGARI MVI).
 - You get the Issue's acceptance criteria, the PR diff and the runner's test result.
