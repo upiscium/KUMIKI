@@ -176,6 +176,7 @@ sudo -n -u kagari-agent -H -- sh -lc 'command -v claude && claude --version'
 
 - 道具は、システム全体のパス（`/usr/local/bin` など）に User が入れます。KAGARI の `install` は、対象リポジトリの言語の道具を入れません（ADR-0012 D2）。入れ方は対象リポジトリごとに違うので、ここには共通の原則と確かめ方だけを書きます。
 - テストは、ログインシェルなしの `sh -c` で、`HOME` は実行ごとの一時ディレクトリ（テストのあとに削除）、`PATH` は sudo の `secure_path` で実行されます。そのため、`kagari-agent` の `~/.profile`、nvm、`kagari-agent` の home に入れた道具は、テストから見えません。一方、Claude の実装は、ログインシェル（`sh -lc`）で動くので、それらの道具が見えます。この食い違いに気づきにくいので、注意してください。
+- **テストが作る、所有者だけが触れるディレクトリ（#688）**：テストは `kagari-agent` として動くので、テストが作るものは `kagari-agent` の所有になります。道具によっては、所有者だけが触れるモード（0700 など）でディレクトリを作ります（pytest の `.pytest_cache` など）。runner（`kagari-runner`）はその中を消せないので、片付け（前回の作業ディレクトリの削除と `cleanup-once`）は、先に `kagari-agent` として、その作業ディレクトリの下の `kagari-agent` が所有するファイルとディレクトリを消し（`sudo -n -u kagari-agent … find <作業ディレクトリ> -user kagari-agent -depth -delete`）、残りを runner が消します。`kagari-agent` の削除が一部失敗しても、runner の削除は試します。そのため、対象リポジトリの側で、キャッシュを作らない設定（pytest の `-p no:cacheprovider` など）を入れる必要はありません。`kagari-agent` でも runner でもない利用者が所有するものは、どちらも消せず、片付けの失敗になります（`cleanup-once` の動作の手順 4）。
 - 入れた後の確かめ方：次のコマンド（ログインシェルなし）が、期待する版を返すことを確かめます。
 
   ```sh
@@ -550,7 +551,7 @@ Issue 本文に `### 実行役：pi`（`### Executor: pi`）の見出しがあ�
 1. **対象を数える**：`<workdir>/wt/<owner>__<repo>/` にある `issue-N`・`issue-N.verify`・`issue-N.review` と、clone に残っているローカルのブランチ `kagari/issue-N` から、Issue の番号を集めます。
 2. **PR の状態を調べる**：ブランチ `kagari/issue-N` の PR を、open と close の両方から探します。merge 済みの PR があり、open の PR が 1 つも無く、リモートのブランチの先端が merge された PR の head と同じで、ローカルのブランチの先端がその head と同じか祖先である（人間が PR に commit を足してから merge した場合など）場合だけ、次に進みます。祖先かどうかは、PR の head（`pull/N/head`）を fetch してから `git merge-base --is-ancestor` で確かめます。open の PR がある、merge せずに close した、PR が見つからない、merge の後に新しい commit がある（後の実行が push の前に `blocked` で止まり、commit を残した場合など）、のどれかなら、何も消さずに残します。
 3. **消す**：リモートのブランチ（GitHub がまだ消していなければ）、作業ディレクトリ（3 つとも）、clone のローカルのブランチ `kagari/issue-N` の順に消します。作業ディレクトリは、その Issue の目印を持つ `kagari-agent` のプロセスを止めてから、前回の作業ディレクトリと同じ方法で消します（#448、#456）。ローカルのブランチを最後にするのは、途中で失敗しても、次の実行で手順 1 がその番号を見つけられるようにするためです。ラベルは変えません。
-4. **結果**：1 件でも失敗したら（GitHub の API の失敗を含む）、残りの Issue も続けて処理したうえで、終了コード 1 で終わります。失敗した Issue は、次の実行でもう一度試します。
+4. **結果**：1 つの Issue の片付けが失敗しても（GitHub の API の失敗を含む）、残りの Issue を続けて処理します。失敗した Issue は、ログに `#N cleanup failed: <理由>` を出し、次の実行でもう一度試します。その Issue には、理由（例外の文。消せなかったパスを含む）を書いたコメントを **1 回だけ**付けます（本文の先頭の `kagari-mvi: cleanup failed (not blocked).` が目印で、同じ Issue にこの目印のコメントがすでにあれば、付けません。コメントが付けられなくても、ログに出して、残りの処理を続けます）。片付けの失敗だけでは、終了コードは 0 のままで、service は失敗になりません（#688）。Issue の一覧が取れないなど、片付けを始める前の失敗は、今までどおり終了コード 1 です。
 
 ### 既知の限界
 

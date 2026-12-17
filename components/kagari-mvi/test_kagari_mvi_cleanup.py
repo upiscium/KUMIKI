@@ -2,13 +2,16 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import kagari_mvi as mvi  # noqa: E402
+import kagari_mvi_cleanup as cl  # noqa: E402
 import kagari_mvi_exec as ex  # noqa: E402
 import kagari_mvi_lock as lock  # noqa: E402
 from kagari_mvi_testkit import REVIEW_BODY, FakeRunner, issue, stream  # noqa: E402
@@ -180,8 +183,144 @@ class CleanupTest(unittest.TestCase):
         for fail in ({"branch -D": "error: cannot delete"}, {"head=o%3Akagari%2Fissue-7": "HTTP 502"}):
             with self.subTest(fail=fail):
                 code, left, joined, _ = self.cleanup({7: merged("m7"), 8: merged("m8")}, fail=fail)
-                self.assertEqual(code, 1)
+                self.assertEqual(code, 0)  # a cleanup failure alone does not fail the service (#688)
                 self.assertTrue(any("matching-refs/heads/kagari/issue-8" in j for j in joined))
+
+
+class RealFind(FakeRunner):
+    """Runs the agent's `find` for real, as the current user (no sudo, no -user), and records the order."""
+
+    def __init__(self, routes, fail_delete=False):
+        super().__init__(routes, outputs={})
+        self.fail_delete, self.order = fail_delete, []
+
+    def __call__(self, args, **kwargs):
+        if list(args[6:7]) == ["find"]:
+            self.order.append("delete" if "-delete" in args else "chmod")
+            if "-delete" in args and self.fail_delete:
+                FakeRunner.__call__(self, args, **kwargs)
+                raise mvi.CommandError(args, 1, "find: cannot delete 'x': Directory not empty")
+            subprocess.run([a for a in args[6:] if a not in ("-user", "kagari-agent")], check=True)
+        return FakeRunner.__call__(self, args, **kwargs)
+
+
+class LeftoverTest(unittest.TestCase):
+    """#688: the agent user deletes what it owns before the runner's rmtree; failures are commented once."""
+
+    def setUp(self):
+        self.workdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.workdir, True)
+        self.addCleanup(subprocess.run, ["chmod", "-R", "u+rwx", self.workdir])  # runs first
+        self.wt = os.path.join(self.workdir, "wt", "o__r")
+        os.makedirs(os.path.join(self.workdir, "repos", "o__r", ".git"))
+        self.logs = []
+
+    def private_tree(self, number):
+        """What pytest leaves: a 0700 directory holding a file and another 0700 directory."""
+        top = os.path.join(self.wt, "issue-%d" % number)
+        cache = os.path.join(top, "components", "inbox-api", ".pytest_cache")
+        os.makedirs(os.path.join(cache, "v", "cache"))
+        for path in (os.path.join(cache, "README.md"), os.path.join(cache, "v", "cache", "lastfailed")):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("x")
+        os.chmod(os.path.join(cache, "v", "cache"), 0o700)
+        os.chmod(cache, 0o700)
+        return top
+
+    def routes(self, numbers=(7,), comments=()):
+        routes = {}
+        for n in numbers:
+            routes[("GET", "repos/o/r/pulls?state=all&head=o%%3Akagari%%2Fissue-%d&" % n)] = merged("m%d" % n)
+            routes[("GET", "repos/o/r/issues/%d/comments" % n)] = [{"body": body} for body in comments]
+        return routes
+
+    def worker(self, runner):
+        return mvi.Worker("o/r", run=runner, log=self.logs.append)
+
+    def test_the_agent_deletes_its_private_directories_before_the_runner_rmtree(self):  # AC1
+        top = self.private_tree(7)
+        runner = RealFind(self.routes())
+        with mock.patch.object(ex.shutil, "rmtree", side_effect=AssertionError("nothing is left for rmtree")):
+            self.assertEqual(self.worker(runner).cleanup_once(self.workdir), 0)
+        self.assertFalse(os.path.lexists(top))  # the find the agent runs deleted the 0700 tree, depth first
+        self.assertEqual(runner.order, ["chmod", "delete"])
+        self.assertIn(["sudo", "-n", "-u", "kagari-agent", "-H", "--", "find", top, "-user", "kagari-agent",
+                       "-depth", "-delete"], [args for args, _, _ in runner.calls])
+        self.assertEqual(runner.api_calls("POST", "repos/o/r/issues/7/comments"), [])
+
+    def test_the_agent_delete_comes_before_rmtree_when_something_is_left(self):  # AC1: the order, with rmtree called
+        top = self.private_tree(7)
+        runner, real = RealFind(self.routes()), subprocess.run
+
+        def keep_top(argv, **kwargs):  # the top directory is the runner's: the agent's find must leave it
+            return real(argv + ["-mindepth", "1"] if "-delete" in argv else argv, **kwargs)
+
+        def rmtree(path):
+            runner.order.append("rmtree %s %s" % (path, os.listdir(path)))
+
+        with mock.patch.object(subprocess, "run", keep_top), mock.patch.object(ex.shutil, "rmtree", rmtree):
+            self.worker(runner).cleanup_once(self.workdir)
+        self.assertEqual(runner.order, ["chmod", "delete", "rmtree %s []" % top])
+
+    def test_a_failed_agent_delete_still_tries_the_runner_rmtree(self):  # AC2
+        top = self.private_tree(7)
+        runner = RealFind(self.routes(), fail_delete=True)
+        with mock.patch.object(ex.shutil, "rmtree", wraps=shutil.rmtree) as rmtree:
+            self.assertEqual(self.worker(runner).cleanup_once(self.workdir), 0)
+        rmtree.assert_called_once_with(top)
+        self.assertEqual(runner.order, ["chmod", "delete"])
+        self.assertFalse(os.path.lexists(top))
+        self.assertTrue(any("agent could not delete" in line and "Directory not empty" in line for line in self.logs))
+        self.assertTrue(any(line.startswith("#7 cleaned") for line in self.logs))
+
+    def denied(self, numbers, comments=(), fail=None, only=7):
+        """One cycle in which rmtree of issue-<only> fails as on caspar; returns (code, runner, the denied path)."""
+        for n in numbers:
+            os.makedirs(os.path.join(self.wt, "issue-%d" % n), exist_ok=True)
+        path = os.path.join(self.wt, "issue-%d" % only, "components", "inbox-api", ".pytest_cache", "v", "cache")
+        runner, real = FakeRunner(self.routes(numbers, comments), fail=fail, outputs={}), shutil.rmtree
+
+        def rmtree(target):
+            if target.endswith("issue-%d" % only):
+                raise PermissionError(13, "Permission denied", path)
+            real(target)
+
+        with mock.patch.object(ex.shutil, "rmtree", rmtree):
+            code = self.worker(runner).cleanup_once(self.workdir)
+        return code, runner, path
+
+    def test_a_failed_issue_does_not_stop_the_next_issue(self):  # AC3
+        code, runner, _ = self.denied((7, 8))
+        self.assertEqual(sorted(os.listdir(self.wt)), ["issue-7"])  # 7 failed and stays; 8 was cleaned after it
+        self.assertTrue(any(line.startswith("#7 cleanup failed") for line in self.logs))
+        self.assertTrue(any(line.startswith("#8 cleaned") for line in self.logs))
+        self.assertEqual(runner.api_calls("POST", "repos/o/r/issues/8/comments"), [])
+
+    def test_the_reason_is_commented_once_and_not_again_in_the_next_cycle(self):  # AC4
+        _, runner, path = self.denied((7,))
+        posted = [body["body"] for body in runner.api_calls("POST", "repos/o/r/issues/7/comments")]
+        self.assertEqual(len(posted), 1)
+        self.assertIn(cl.FAILED_MARK, posted[0])
+        self.assertIn("[Errno 13] Permission denied: '%s'" % path, posted[0])
+        code, runner, _ = self.denied((7,), comments=["unrelated", posted[0]])  # next cycle: GitHub has the comment
+        self.assertEqual(runner.api_calls("POST", "repos/o/r/issues/7/comments"), [])
+        self.assertEqual(len([line for line in self.logs if line.startswith("#7 cleanup failed")]), 2)
+        self.assertTrue(os.path.isdir(os.path.join(self.wt, "issue-7")))  # tried again, failed again
+
+    def test_a_comment_that_cannot_be_posted_does_not_stop_the_rest(self):  # AC4 (requirement 4, last sentence)
+        code, runner, _ = self.denied((7, 8), fail={"issues/7/comments": "HTTP 502"})
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(os.listdir(self.wt)), ["issue-7"])
+        self.assertTrue(any("could not post the cleanup-failed comment" in line for line in self.logs))
+
+    def test_cleanup_failures_alone_exit_zero_and_other_failures_do_not(self):  # AC5
+        code, _, path = self.denied((7,))
+        self.assertEqual(code, 0)
+        self.assertIn("#7 cleanup failed: [Errno 13] Permission denied: '%s'" % path, self.logs)
+        self.logs.clear()
+        runner = FakeRunner(self.routes(), fail={"branch --list": "fatal: not a git repository"})
+        self.assertEqual(self.worker(runner).cleanup_once(self.workdir), 1)  # the list of Issues: still a failure
+        self.assertTrue(self.logs[0].startswith("cleanup failed before any Issue"))
 
 
 if __name__ == "__main__":
