@@ -285,8 +285,9 @@ class AgentSteps:
         ledger.create_private(audit, 0o660)  # the hook runs as the agent user and appends here
 
     def run_review(self, workdir: str, review_dir: str, number: int, criteria: List[str],
-                   diff: str, test_report: str, declared: Optional[Dict[str, List[str]]] = None
-                   ) -> Dict[str, Any]:
+                   diff: str, test_report: str, declared: Optional[Dict[str, List[str]]] = None,
+                   body: Optional[str] = None) -> Dict[str, Any]:
+        """`body` is the whole Issue body, never cut (#691): criteria may point at its other sections."""
         settings = {"permissions": {"allow": ["Read", "Glob", "Grep"],
                                     "deny": ["Bash", "Edit", "Write", "NotebookEdit", "Agent",
                                              "WebFetch", "WebSearch"]},
@@ -296,6 +297,8 @@ class AgentSteps:
         prompt = ("Acceptance criteria:\n%s\n\nRunner test result:\n%s\n\nPR diff:\n%s\n" % (
             "\n".join("AC%d: %s" % (i, c) for i, c in enumerate(criteria, start=1)),
             test_report, diff))
+        if body:
+            prompt = "%s:\n%s\n[end of the Issue body]\n\n%s" % (ISSUE_BODY_HEADING, body.strip("\n"), prompt)
         if "omitted by the runner)" in test_report or TRUNCATED in test_report:
             prompt = ("NOTE: the declared test purposes below were cut by the runner (see the "
                       "'omitted by the runner' or 'truncated by the runner' line). Some tests or "
@@ -457,11 +460,15 @@ class AgentSteps:
             self.log("could not delete %s after a test with secrets: %s" % (
                 verify, secret.redact(str(getattr(error, "output", "") or error), values).strip()[-300:]))
 
+ISSUE_BODY_HEADING = "Issue body (for reference: the requirements the criteria refer to)"
 REVIEW_RULES = """You are an independent reviewer of one pull request (KAGARI MVI).
-- You get the Issue's acceptance criteria, the PR diff and the runner's test result.
+- You get the Issue body, its acceptance criteria, the PR diff and the runner's test result.
   {access}
 - Judge each criterion on evidence in the diff, the files and the test result. If the
   evidence is missing or unclear, answer UNKNOWN rather than PASS.
+- Read the Issue body only to learn what the requirements that a criterion refers to mean; it
+  is not evidence. Something that is in the body but in no criterion gets no AC line: write it
+  under DEVIATION.
 - Output exactly one line per criterion, in order:
   AC<n>: PASS|FAIL|UNKNOWN — <evidence as file:line, or the reason>
 - Then one line on the implementer's declared test purposes (in the test result):

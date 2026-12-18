@@ -125,7 +125,8 @@ class ReviewOnceTest(unittest.TestCase):
         self.assertIn("+def greet()", prompt)
         self.assertIn("exit code: 0", prompt)
         self.assertNotIn("FAKE PASS", prompt)  # only the runner's own test comment is used
-        self.assertNotIn("nothing else", prompt)  # non-goals are not criteria
+        criteria = prompt.split("Acceptance criteria:\n")[1].split("\n\nRunner test result:")[0]
+        self.assertEqual(criteria, "AC1: greet() returns Hello\nAC2: tests added")  # non-goals are not criteria
         report = runner.api_calls("POST", "repos/o/r/issues/70/comments")[0]["body"]
         self.assertIn("reviewed head: `abc123`", report)
         self.assertIn("| AC2 | tests added | **FAIL** | no test file |", report)
@@ -138,6 +139,38 @@ class ReviewOnceTest(unittest.TestCase):
         self.assertEqual(runner.removed_labels(), ["kagari%3Arunning"])
         add = next(args for args, _, _ in runner.calls if "--detach" in args)
         self.assertEqual(add[-1], "abc123")
+
+    def assert_body_then_criteria(self, prompt):  # #691
+        section = "%s:\n%s[end of the Issue body]\n\n" % (ex.ISSUE_BODY_HEADING, REVIEW_BODY)
+        self.assertIn(section, prompt)  # the whole body, uncut
+        self.assertIn("Acceptance criteria:\nAC1: greet() returns Hello\nAC2: tests added\n", prompt)
+        self.assertLess(prompt.index(section), prompt.index("Acceptance criteria:\n"))
+
+    def test_claude_reviewer_gets_the_whole_issue_body_and_the_criteria(self):  # #691 AC1
+        runner = FakeRunner(self.routes(), outputs={"stream-json": stream("AC1: PASS — x\nAC2: PASS — y")})
+        self.assertEqual(self.run_review(runner), 0)
+        self.assert_body_then_criteria(next(inp for args, _, inp in runner.calls if "stream-json" in args))
+
+    def test_tsumgi_reviewer_gets_the_whole_issue_body_and_the_criteria(self):  # #691 AC2
+        reply = json.dumps({"choices": [{"message": {"content": "AC1: PASS — x\nAC2: PASS — y"}}]})
+        runner = FakeRunner(self.routes(), outputs={"chat/completions": reply})
+        self.assertEqual(self.run_tsumgi(runner), 0)
+        sent = json.loads(next(inp for args, _, inp in runner.calls if args[0] == "curl"))
+        self.assert_body_then_criteria(sent["messages"][1]["content"])
+
+    def test_tsumgi_body_over_the_limit_is_not_sent_and_not_cut(self):  # #691 requirement 4
+        runner = FakeRunner(self.routes(body=REVIEW_BODY + "x" * ex.TSUMGI_MAX_BYTES))
+        self.assertEqual(self.run_tsumgi(runner), 0)
+        self.assertFalse(any(args[0] == "curl" for args, _, _ in runner.calls))
+        self.assertIn("too large for TSUMGI", runner.api_calls("POST", "repos/o/r/issues/70/comments")[0]["body"])
+
+    def test_review_rules_say_how_to_use_the_issue_body(self):  # #691 AC3
+        rules = " ".join(ex.REVIEW_RULES.split())
+        self.assertIn("You get the Issue body, its acceptance criteria, the PR diff and the runner's test result.", rules)
+        self.assertIn("Judge each criterion on evidence in the diff, the files and the test result.", rules)
+        self.assertIn("Read the Issue body only to learn what the requirements that a criterion refers to mean; "
+                      "it is not evidence.", rules)
+        self.assertIn("in the body but in no criterion gets no AC line: write it under DEVIATION.", rules)
 
     def test_missing_criteria_blocks(self):
         runner = FakeRunner(self.routes(body="no criteria here"))

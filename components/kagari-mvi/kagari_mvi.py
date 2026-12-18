@@ -179,7 +179,7 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
             stage = "checkout"
             review_dir = self.prepare_review_dir(workdir, number, head)  # unused by TSUMGI
             stage = "review"
-            outcome = self.run_review(workdir, review_dir, number, criteria, diff, test_report, declared)
+            outcome = self.run_review(workdir, review_dir, number, criteria, diff, test_report, declared, issue.get("body"))
             ready, note = ready_decision(outcome, fresh, test_report)
             not_ready = None
             if ready:
