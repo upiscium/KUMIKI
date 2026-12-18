@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple
 
 from kagari_mvi_exec import Blocked
+from kagari_mvi_secrets import FILE_PROBLEM, NAMES_PROBLEM
 from kagari_mvi_update_pr import CONFLICT, TEST_FAILS
 
 HUMAN_DECISION, OPERATIONAL, TECHNICAL, UNKNOWN = "HUMAN_DECISION", "OPERATIONAL", "TECHNICAL", "UNKNOWN"
@@ -26,6 +27,8 @@ STEPS = {
                  "（`kagari:blocked` を外して承認し直す）。"),
     "merged-test": ("The PR branch was not changed. Update the branch by hand and fix the failure, or close the PR "
                     "and delete the branch, then remove kagari:blocked."),
+    "secrets": ("Put the secrets file in place as the reason says (path, owner, mode, names), "
+                "then remove kagari:blocked."),
     "env": "Fix the environment, credentials or external service the agent named, then remove kagari:blocked.",
 }
 # Blocked messages of the push stage (kagari_mvi_push.py builds them from these).
@@ -37,7 +40,7 @@ TEMPORARY = ("Internal Server Error", "Bad Gateway", "Service Unavailable", "Gat
 BEFORE_START = ("No `labeled` event", "not in the allow list", "was edited after", "no test command",
                 "placement sections", "not one-line bullets", "settings.local.json",
                 "touch files that need a human decision", "declared `edit` directory",
-                "Issue body has no", "decision sections")
+                "Issue body has no", "decision sections", NAMES_PROBLEM)
 AGENT = re.compile(r"status(?::|\s+is)\s*`?BLOCKED(?::\s*(HUMAN_DECISION|OPERATIONAL):)?", re.I)
 
 
@@ -50,6 +53,8 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
             return OPERATIONAL, STEPS["auth"]
         if message.startswith("Could not create the declared `edit` directory"):
             return OPERATIONAL, STEPS["env"]
+        if message.startswith(FILE_PROBLEM):
+            return OPERATIONAL, STEPS["secrets"]
         if message.startswith("Timed out after") and ("clone lock" in message or "push lock" in message):
             return OPERATIONAL, STEPS["temp"]
         if message.startswith(CONFLICT):
