@@ -3,7 +3,7 @@
 Only in a repository with an oracle (`.kumiki/oracle/` on the default branch, kagari_mvi_oracle.py).
 A PR is judged only when all of ADR-0016 D5 can hold: the latest review of the PR's present head is all
 PASS, the runner's test result is of that head and passed, every check run and status of the head
-succeeded, and no protected file is changed. Then one `claude -p` session without any tool (D6) answers
+succeeded (a head without any is asked about, #700), and no protected file is changed. Then one `claude -p` session without any tool (D6) answers
 one JSON line: merge with the oracle clause that allows it, or ask a human. The runner checks that the
 clause is in the oracle it read (`never.md` / `asking.md` clauses are no basis for a merge), merges with
 `gh pr merge --merge --match-head-commit <head>` and writes one record line on the PR. Otherwise it
@@ -41,6 +41,8 @@ MAX_JUDGE_DIFF = 100_000  # characters of the diff body given to the judge
 MAX_FILES_LISTED = 300
 MAX_REVIEW_CHARS = 50_000
 PROTECTED_STATE = 5  # ADR-0016 D4-5: a protected file is changed
+NO_BASIS_STATE = 6  # ADR-0016 D4-6: the grounds for a decision are missing
+NO_CI = "CI が 1 つも無いので、D5 の CI の条件を確かめられない"  # no check run and no status on the head (#700)
 UNVERIFIED = "根拠の条項を確かめられない"
 CLAUSE = re.compile(r"\s*(\.kumiki/oracle/[^\s#]+)\s*#\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*")
 JUDGE_RULES = """You decide whether the runner may merge one pull request without a human (KAGARI merge-once).
@@ -192,7 +194,7 @@ class MergeSteps:
         return failed
 
     def checks_state(self, head: str) -> str:
-        """`success`, `pending` or `failure` over every check run and commit status of `head`."""
+        """`success`, `pending` or `failure` over every check run and commit status of `head`; `none` without any."""
         runs: List[Dict[str, Any]] = []
         page = 1
         while True:
@@ -209,6 +211,8 @@ class MergeSteps:
         if (combined.get("total_count") or 0) > len(statuses):
             states.append("pending")  # more statuses than one page shows: not all were seen
         states += [s.get("state") if s.get("state") in ("success", "pending") else "failure" for s in statuses]
+        if not states:
+            return "none"  # no CI at all: "the CI passed" (ADR-0016 D5) cannot be checked, so it is not a success
         return "failure" if "failure" in states else "pending" if "pending" in states else "success"
 
     def merge_locked(self, workdir: str, clone: str, number: int, pr_number: int, me: str,
@@ -234,6 +238,9 @@ class MergeSteps:
         if ("tested commit: `%s`" % head) not in header or runner_exit_code(tests[-1]) != 0:
             return skip("no passing runner test result of head %s" % head)
         checks = self.checks_state(head)
+        if checks == "none":  # ADR-0016 D4-6: asked without the judge, once per head (#700)
+            self.comment(pr_number, ask_body(head, NO_BASIS_STATE, NO_CI, by_judge=False))
+            return self.log("merge-once: PR #%d asks a human: no check run and no status on head %s" % (pr_number, head))
         if checks != "success":
             return skip("check runs or statuses of head %s: %s" % (head, checks))
         files = self.api_pages(self.repo_path("/pulls/%d/files" % pr_number))
