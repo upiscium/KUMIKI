@@ -21,6 +21,10 @@ review-once repo *args:
 update-once repo *args:
     {{python}} {{quote(worker)}} update-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
 
+# Merge OWNER/REPO's Ready runner PRs that a clause of its oracle allows, or ask a human on the PR (#697).
+merge-once repo *args:
+    {{python}} {{quote(worker)}} merge-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
+
 # Delete the branches and working directories of OWNER/REPO's merged KAGARI PRs.
 cleanup-once repo *args:
     {{python}} {{quote(worker)}} cleanup-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}

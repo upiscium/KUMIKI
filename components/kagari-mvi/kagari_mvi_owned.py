@@ -37,9 +37,9 @@ SENTINEL = 424242  # stands for the interval while the timer text is made
 def texts(slots: object = 1, api_bind: str = api.DEFAULT_BIND, interval: int = interval_mod.DEFAULT,
           checkout: str = CHECKOUT, python: str = PYTHON) -> Dict[str, str]:
     cmd = "%s %s/components/kagari-mvi/kagari_mvi.py" % (python, checkout)
-    loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then update/orientation/cleanup-once (#436 3c, #604, #612)
+    loop = service.loop(cmd, TARGETS)  # work-once of all rows at once, then update/merge/orientation/cleanup-once (#436 3c, #604, #612, #697)
     return {
-        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then update/orientation/cleanup-once in order\n"
+        SERVICE: ("[Unit]\nDescription=KAGARI MVI: work-once of every row at once, then update/merge/orientation/cleanup-once in order\n"
                   "ConditionPathExists=%s\n\n[Service]\nType=oneshot\nUser=%s\nTimeoutStartSec=3h\n"
                   "ExecStart=/bin/sh -c '%s'\n" % (TARGETS, RUNNER, loop)),
         TIMER: interval_mod.timer_text(interval),
