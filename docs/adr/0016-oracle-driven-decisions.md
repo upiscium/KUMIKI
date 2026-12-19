@@ -1,6 +1,6 @@
 # ADR-0016: 人間の判断を、対象リポジトリの oracle で前もって与え、判断できることは自動で進める
 
-- **Status:** Accepted（2026-12-19、PR #694 の merge による User の承認）
+- **Status:** Accepted（2026-12-19、PR #698 の merge による User の承認。案は PR #694）
 - **Human decision:** 2026-12-18〜19 に User が次の方針を決めた。毎回 Ask する前提をやめる。プロジェクトの初期に、人間と Claude の設計セッションが対話して oracle を作る。以後は oracle を参照し、oracle から判断できることはすべて自動で進める。人間に聞くのは、D4 の状態に当たったときだけにする。Commit・Push などの基本的な操作は、今の扱いのままにする。oracle は各対象リポジトリの `.kumiki/oracle/` に、節ごとのファイルに分けて置く。非公開にしたい条項は、CLAUDE.local.md のように commit しないファイルにする。判断の主体は、まず設計セッション（D6 の段階 a）とし、並行して runner の機構（段階 b）を作り、なるべく早く移る。
 - **Issue:** #696（Tracking：段階 b）、#693（段階 b-1）、#697（段階 b-2）。最初の oracle は SAYORI（upiscium/SAYORI#48）
 - **Related:** ADR-0001（Ask 境界）、ADR-0002 K3、ADR-0009 D1、ADR-0010 D3、ADR-0011、ADR-0012 D5、ADR-0015 D1
