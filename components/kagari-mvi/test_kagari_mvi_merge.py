@@ -166,6 +166,50 @@ class NotJudgedTest(MergeBase):
         self.once(again)
         self.assertEqual(self.posted(again), [])
 
+    def test_a_head_without_any_ci_asks_a_human_with_state_6_once_and_without_the_judge(self):  # #700 AC1
+        runner = self.runner(runs=[], statuses=[])
+        self.assertEqual(self.once(runner), 0)
+        self.assertEqual((self.judged(runner), self.merges(runner)), ([], []))
+        (body,) = self.posted(runner)
+        self.assertEqual(len(self.writes(runner)), 1)  # the one comment only
+        self.assertTrue(body.startswith(merge.ASK_PREFIX))
+        self.assertIn("- head: `%s`" % HEAD, body)
+        self.assertIn("状態（ADR-0016 D4 の番号）: 6", body)
+        self.assertIn("CI が 1 つも無いので、D5 の CI の条件を確かめられない", body)
+        self.assertIn("runner（判断役は呼んでいない）", body)
+        again = self.runner(runs=[], statuses=[], comments=[TEST_REPORT, review(), body])  # the same head again
+        self.assertEqual(self.once(again), 0)
+        self.assertEqual((self.judged(again), self.merges(again), self.writes(again)), ([], [], []))
+        old = merge.ask_body("0ld999", merge.NO_BASIS_STATE, merge.NO_CI, by_judge=False)  # asked for another head
+        moved = self.runner(runs=[], statuses=[], comments=[TEST_REPORT, review(), old])
+        self.once(moved)
+        self.assertEqual((self.judged(moved), len(self.posted(moved))), ([], 1))
+
+    def test_one_successful_check_run_or_status_is_enough_to_be_judged_as_before(self):  # #700 AC2
+        for name, case in (("run", dict(runs=[{"status": "completed", "conclusion": "success"}], statuses=[])),
+                           ("status", dict(runs=[], statuses=[{"state": "success"}]))):
+            with self.subTest(case=name):
+                runner = self.runner(**case)
+                self.assertEqual(self.once(runner), 0)
+                self.assertEqual((len(self.judged(runner)), len(self.merges(runner))), (1, 1))
+                self.assertFalse(any(body.startswith(merge.ASK_PREFIX) for body in self.posted(runner)))
+
+    def test_pending_and_failed_checks_are_still_skipped_without_a_comment(self):  # #700 AC3
+        cases = {"pending": dict(runs=[{"status": "in_progress", "conclusion": None}]),
+                 "pending-status": dict(runs=[], statuses=[{"state": "pending"}]),
+                 "pending-unseen": dict(runs=[], statuses=[]),  # more statuses than were listed: pending, not none
+                 "failure": dict(runs=[{"status": "completed", "conclusion": "failure"}]),
+                 "failure-status": dict(runs=[], statuses=[{"state": "failure"}])}
+        for name, case in cases.items():
+            with self.subTest(case=name):
+                runner = self.runner(**case)
+                if name == "pending-unseen":
+                    runner.routes[("GET", "repos/o/r/commits/%s/status" % HEAD)] = {"total_count": 101, "statuses": []}
+                self.assertEqual(self.once(runner), 0)
+                self.assertEqual((self.judged(runner), self.merges(runner), self.writes(runner)), ([], [], []))
+                self.assertTrue(any("not judged: check runs or statuses of head %s: %s" % (HEAD, name.split("-")[0])
+                                    in line for line in self.logs), self.logs)
+
     def test_the_review_text_the_merge_reads_is_the_text_review_once_writes(self):
         self.assertTrue(review().startswith(merge.REVIEW_PREFIX))
         self.assertIsNone(merge.review_problem(review(), HEAD, 2))
@@ -306,7 +350,8 @@ class CliAndReadmeTest(unittest.TestCase):
         section = text.split("\n## `merge-once` の動作", 1)[1].split("\n## ", 1)[0]
         for word in ("kagari/issue-", "check runs", "保護ファイル", "tools 無し", '{"decision": "merge" | "ask"',
                      "`never.md`・`asking.md`", "--match-head-commit", "kagari-mvi: merged by oracle — ",
-                     "head ごとに 1 回", "oracle の無いリポジトリでは、何もしません", "`update-once` の後、`orientation-once` の前"):
+                     "head ごとに 1 回", "check run も status も 1 つも無い head", "状態は ADR-0016 D4 の 6",
+                     "CI が 1 つも無いので、D5 の CI の条件を確かめられない", "oracle の無いリポジトリでは、何もしません", "`update-once` の後、`orientation-once` の前"):
             self.assertIn(word, section)
 
 
