@@ -23,6 +23,12 @@ TEST_REPORT = mvi.TEST_REPORT_PREFIX + ".\n\n- tested commit: `%s`\n- test comma
 READ_ONLY = ("no-review", "stale", "fail", "unknown", "tests", "out", "errored", "test-stale", "test-failed",
              "pending", "queued-status", "failed", "failed-status", "draft", "blocked", "human-pr", "fork")
 
+ADR_0016 = "0016-oracle-driven-decisions.md"
+D4_NUMBERS = tuple("%d." % n for n in range(1, 9))
+D4_WORDS = (("conflicts with the oracle",), ("does not let you decide", "no clause can be quoted"), ("did not foresee",),
+            ("contradict each other", "no longer matches reality"), ("Permissions or secrets", "protected files"),
+            ("grounds are missing", "several projects"), ("a human overturned",), ("oracle itself is changed",))
+
 
 def review(head=HEAD, verdicts=("PASS", "PASS"), tests="PASS", delegation=None, errored=False):
     """The review comment as review-once writes it (the real functions), for these verdicts."""
@@ -319,6 +325,49 @@ class AskTest(MergeBase):
         (body,) = self.posted(runner)
         self.assertIn("- 引用した条項: 無し", body)
 
+    def asked(self, clause, **more):
+        runner = self.runner(judge=answer("ask", clause, **more))
+        self.assertEqual(self.once(runner), 0)
+        self.assertEqual(self.merges(runner), [])
+        (body,) = self.posted(runner)
+        return next(line for line in body.splitlines() if line.startswith("- 状態（ADR-0016 D4 の番号）: "))
+
+    def test_the_rules_list_the_eight_states_of_d4_and_never_is_state_1(self):  # #702 AC1
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "adr",
+                               ADR_0016), encoding="utf-8") as handle:
+            section = handle.read().split("\n### D4 ", 1)[1].split("\n### ", 1)[0]
+        self.assertEqual(len([line for line in section.splitlines() if line[:2] in D4_NUMBERS]), 8)  # the ADR has 8
+        lines = [line.strip() for line in merge.JUDGE_RULES.splitlines()]
+        for number, words in enumerate(D4_WORDS, 1):
+            (line,) = [line for line in lines if line.startswith("%d. " % number)]
+            for word in words:
+                self.assertIn(word, line)
+        self.assertEqual([line for line in lines if line.startswith(("0. ", "9. "))], [])
+        rules = " ".join(merge.JUDGE_RULES.split())
+        self.assertIn("1 to 8", rules)
+        self.assertIn("ADR-0016 D4", rules)
+        self.assertIn("A PR that meets a clause of `never.md` is state 1.", rules)
+        self.assertNotIn("use the oracle's own numbering", rules)
+
+    def test_a_never_clause_without_a_valid_state_is_recorded_as_state_1(self):  # #702 AC2
+        for more in ({}, {"state": None}, {"state": 0}, {"state": "none"}, {"state": True}, {"state": 100}, {"state": [1]}):
+            with self.subTest(more=more):
+                self.assertEqual(self.asked(".kumiki/oracle/never.md #N1", **more), "- 状態（ADR-0016 D4 の番号）: 1")
+
+    def test_without_a_state_and_without_a_never_clause_the_state_stays_none(self):  # #702 AC3
+        for clause in (".kumiki/oracle/asking.md #A1", ".kumiki/oracle/merge.md #M1", "", None, 7, "never.md #N1",
+                       ".kumiki/oracle/never.md", ".kumiki/oracle/never.md #N9", ".kumiki/oracle/sub/never.md #N1"):
+            for more in ({}, {"state": 0}, {"state": "x"}):
+                with self.subTest(clause=clause, more=more):
+                    self.assertEqual(self.asked(clause, **more),
+                                     "- 状態（ADR-0016 D4 の番号）: 無し（どの番号にも当てはまらない、または不明）")
+
+    def test_a_valid_state_of_the_judge_is_recorded_as_it_is(self):  # #702 AC4
+        for clause in (".kumiki/oracle/never.md #N1", ".kumiki/oracle/asking.md #A1", ""):
+            for state in (1, 2, 4, 8, "3", 12):
+                with self.subTest(clause=clause, state=state):
+                    self.assertEqual(self.asked(clause, state=state), "- 状態（ADR-0016 D4 の番号）: %s" % state)
+
 
 class JudgeToolsTest(MergeBase):
     def test_the_judge_is_started_without_any_tool(self):  # AC6
@@ -351,6 +400,7 @@ class CliAndReadmeTest(unittest.TestCase):
         for word in ("kagari/issue-", "check runs", "保護ファイル", "tools 無し", '{"decision": "merge" | "ask"',
                      "`never.md`・`asking.md`", "--match-head-commit", "kagari-mvi: merged by oracle — ",
                      "head ごとに 1 回", "check run も status も 1 つも無い head", "状態は ADR-0016 D4 の 6",
+                     "状態の番号の決め方", "ADR-0016 D4 の 1〜8", "`.kumiki/oracle/never.md` にある条項なら runner が 1",  # #702 AC5
                      "CI が 1 つも無いので、D5 の CI の条件を確かめられない", "oracle の無いリポジトリでは、何もしません", "`update-once` の後、`orientation-once` の前"):
             self.assertIn(word, section)
 
