@@ -1,8 +1,8 @@
 # ADR-0016: 人間の判断を、対象リポジトリの oracle で前もって与え、判断できることは自動で進める
 
-- **Status:** Proposed（2026-12-19）
+- **Status:** Accepted（2026-12-19、PR #694 の merge による User の承認）
 - **Human decision:** 2026-12-18〜19 に User が次の方針を決めた。毎回 Ask する前提をやめる。プロジェクトの初期に、人間と Claude の設計セッションが対話して oracle を作る。以後は oracle を参照し、oracle から判断できることはすべて自動で進める。人間に聞くのは、D4 の状態に当たったときだけにする。Commit・Push などの基本的な操作は、今の扱いのままにする。oracle は各対象リポジトリの `.kumiki/oracle/` に、節ごとのファイルに分けて置く。非公開にしたい条項は、CLAUDE.local.md のように commit しないファイルにする。判断の主体は、まず設計セッション（D6 の段階 a）とし、並行して runner の機構（段階 b）を作り、なるべく早く移る。
-- **Issue:** #693（段階 b-1。ADR の Issue は立てていない）
+- **Issue:** #696（Tracking：段階 b）、#693（段階 b-1）、#697（段階 b-2）。最初の oracle は SAYORI（upiscium/SAYORI#48）
 - **Related:** ADR-0001（Ask 境界）、ADR-0002 K3、ADR-0009 D1、ADR-0010 D3、ADR-0011、ADR-0012 D5、ADR-0015 D1
 - **Amends:**
   - ADR-0009 D1-2「承認ラベル `kagari:approved` を付けるのは User だけとし、merge、Ready 化、タグ、リリースは人間が行う」：承認ラベルの付与と merge は、oracle に根拠があれば設計セッション（のちに runner）が行う（D3）。タグ・リリースの実行は、今のまま人間が決める。
@@ -107,3 +107,7 @@ oracle に根拠がある（条項を引用できる）とき、次を自動で�
 - 最初に oracle を作るプロジェクト（案：SAYORI）と、既存のプロジェクト（KUMIKI・MUSUBI など）への導入の順序。
 - 事後の確認の間隔と、SAYORI との連携の形。
 - Claude のセッションの作業規約（CLAUDE.local.md）と、設計セッションの記憶にある「判断はモーダルで聞く」の改め方。
+
+## 実施の記録
+- 2026-12-19：段階 b-1（`.kumiki/` の保護、既定のブランチの oracle の読み込み、独立レビューへの受け渡し）を #693（PR #695）で実装した。既定のブランチが読めないときは、oracle 無しとせずにレビューを止める。oracle の上限は 200,000 文字（どちらも PR #695 での判断を User が承認）。
+- 2026-12-19：最初の oracle として、SAYORI の `.kumiki/oracle/` を置いた（upiscium/SAYORI#48）。SAYORI では、Epic の子 Issue の close（本番で 3 日続けて届いたとき）と、設計セッションの PR の merge（別のセッションの独立レビューがすべて PASS のとき）も、oracle で自動にした。
