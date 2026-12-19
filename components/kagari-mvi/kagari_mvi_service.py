@@ -67,11 +67,13 @@ PLAN_OK = ('plan_ok() { case "$$1" in ""|*[!0-9,]*|,*|*,) return 1;; esac; '
 
 
 def loop(cmd: str, targets: str) -> str:
-    """Start every row's WORKERS work-once at once, wait for all, then update-once, orientation-once, cleanup-once.
+    """Start every row's WORKERS work-once at once, wait for all, then update-once, merge-once, orientation-once,
+    cleanup-once.
 
     Exit USAGE_LIMIT_EXIT, 3 (usage limit, #481) is not a failure; any other non-zero code makes the service fail
     (and is logged with the repository), without stopping any other row or call. orientation-once never fails the
-    service (#612, principle 8): its failure is only logged. The GitHub calls of the run are logged (#612).
+    service (#612, principle 8): its failure is only logged. merge-once (#697) is the same: a failure is logged
+    and nothing else stops. The GitHub calls of the run are logged (#612).
     """
     work = ('( %s work-once --repo "$$r" --workdir /srv/kagari --allow-actor "$$a" </dev/null; c=$$?; '
             '[ $$c -eq %s ] && exit 0; [ $$c -eq 0 ] || echo "kagari-mvi: work-once failed (exit $$c): $$r" >&2; '
@@ -91,10 +93,12 @@ def loop(cmd: str, targets: str) -> str:
             'for p in $$pids; do wait $$p || rc=1; done; '
             'for r in $$repos; do %s update-once --repo "$$r" --workdir /srv/kagari </dev/null '
             '|| [ $$? -eq %s ] || rc=1; done; '
+            'for r in $$repos; do %s merge-once --repo "$$r" --workdir /srv/kagari </dev/null; c=$$?; '
+            '[ $$c -eq 0 ] || [ $$c -eq %s ] || echo "kagari-mvi: merge-once failed (exit $$c, service not failed): $$r" >&2; done; '
             'for r in $$repos; do p=""; for q in $$plans; do case "$$q" in "$$r="*) p=$${q##*=};; esac; done; '
             'pa=$$(IFS=,; o=""; for n in $$p; do o="$$o --plan-issue $$n"; done; echo "$$o"); '
             '%s orientation-once --repo "$$r" --out-dir %s $$pa </dev/null; c=$$?; '
             '[ $$c -eq 0 ] || echo "kagari-mvi: orientation-once failed (exit $$c, service not failed): $$r" >&2; done; '
             'for r in $$repos; do %s cleanup-once --repo "$$r" --workdir /srv/kagari </dev/null '
             '|| [ $$? -eq %s ] || rc=1; done; ' + MEASURED + 'exit $$rc'
-            ) % (cmd, USAGE, cmd, ORIENTATION_DIR, cmd, USAGE)
+            ) % (cmd, USAGE, cmd, USAGE, cmd, ORIENTATION_DIR, cmd, USAGE)

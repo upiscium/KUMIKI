@@ -67,6 +67,7 @@ class OrientationInTheCycleTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(sorted(self.kinds(calls[:2])), [("work-once", "a/x"), ("work-once", "b/y")])
         self.assertEqual(self.kinds(calls[2:]), [("update-once", "a/x"), ("update-once", "b/y"),
+                                                 ("merge-once", "a/x"), ("merge-once", "b/y"),
                                                  ("orientation-once", "a/x"), ("orientation-once", "b/y"),
                                                  ("cleanup-once", "a/x"), ("cleanup-once", "b/y")])
         self.assertIn("orientation-once --repo a/x --out-dir %s" % orientation.DEFAULT_DIR, calls)
@@ -75,18 +76,41 @@ class OrientationInTheCycleTest(unittest.TestCase):
     def test_an_orientation_failure_is_logged_with_the_repo_and_fails_nothing(self):  # AC2
         code, calls, _, err = run_body(self.tmp, "a/x alice\nb/y bob\n", {"orientation-once a/x": 1})
         self.assertEqual(code, 0, err)
-        self.assertEqual(len(calls), 8)  # the other orientation-once and both cleanup-once still ran
+        self.assertEqual(len(calls), 10)  # the other orientation-once and both cleanup-once still ran
         self.assertEqual(self.kinds(calls[-3:]), [("orientation-once", "b/y"), ("cleanup-once", "a/x"),
                                                   ("cleanup-once", "b/y")])
         self.assertIn("orientation-once failed (exit 1, service not failed): a/x", err)
         self.assertNotIn(": b/y", err)
         code, calls, _, err = run_body(self.tmp, "a/x alice\nb/y bob\n", {"orientation-once": 1})
-        self.assertEqual((code, len(calls)), (0, 8), err)
+        self.assertEqual((code, len(calls)), (0, 10), err)
+
+    def test_merge_once_runs_after_update_once_and_before_orientation_once(self):  # #697 AC7
+        code, calls, _, err = run_body(self.tmp, "a/x alice\nb/y bob\n")
+        self.assertEqual(code, 0, err)
+        order = [c.split()[0] for c in calls[2:]]
+        self.assertEqual(order, ["update-once"] * 2 + ["merge-once"] * 2 + ["orientation-once"] * 2 + ["cleanup-once"] * 2)
+        self.assertIn("merge-once --repo a/x --workdir /srv/kagari", calls)
+        self.assertIn("merge-once --repo b/y --workdir /srv/kagari", calls)
+
+    def test_a_merge_once_failure_is_logged_and_stops_nothing(self):  # #697 AC7
+        passing = run_body(self.tmp, "a/x alice\nb/y bob\n")[1]
+        code, calls, _, err = run_body(self.tmp, "a/x alice\nb/y bob\n", {"merge-once a/x": 1})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.kinds(calls[2:]), self.kinds(passing[2:]))  # everything after it still ran
+        self.assertEqual(self.kinds(calls[-5:]), [("merge-once", "b/y"), ("orientation-once", "a/x"),
+                                                  ("orientation-once", "b/y"), ("cleanup-once", "a/x"), ("cleanup-once", "b/y")])
+        self.assertIn("merge-once failed (exit 1, service not failed): a/x", err)
+        self.assertNotIn("merge-once failed", run_body(self.tmp, "a/x alice\n")[3])  # without the failure: no such line
+        code, calls, _, err = run_body(self.tmp, "a/x alice\n", {"merge-once": 3})  # usage limit: not logged as a failure
+        self.assertEqual((code, len(calls)), (0, 5), err)
+        self.assertNotIn("merge-once failed", err)
+        code, _, _, _ = run_body(self.tmp, "a/x alice\n", {"merge-once": 1, "cleanup-once": 1})
+        self.assertEqual(code, 1)  # a merge-once failure does not hide another failure
 
     def test_work_update_and_cleanup_failures_still_fail_the_service(self):  # AC3
         for entry in ("work-once", "update-once", "cleanup-once"):
             code, calls, _, err = run_body(self.tmp, "a/x alice\nb/y bob\n", {entry + " a/x": 1})
-            self.assertEqual((code, len(calls)), (1, 8), (entry, err))
+            self.assertEqual((code, len(calls)), (1, 10), (entry, err))
             self.assertEqual(sum(c.startswith("orientation-once") for c in calls), 2, entry)
         code, _, _, _ = run_body(self.tmp, "a/x alice\n", {"orientation-once": 1, "cleanup-once": 1})
         self.assertEqual(code, 1)  # an orientation failure does not hide another failure
@@ -111,12 +135,12 @@ class GithubCallsMeasuredTest(unittest.TestCase):
         for script, reason in ((failing, "unreadable (gh exit 1): error connecting to api.github.com check your network *"),
                                ("#!/bin/sh\necho null\n", "unreadable (not a number): null")):
             code, calls, out, err = run_body(self.tmp, "a/x alice\n", gh=script)
-            self.assertEqual((code, len(calls)), (0, 4), err)
+            self.assertEqual((code, len(calls)), (0, 5), err)
             self.assertIn("kagari-mvi: github core used " + reason, err)
             self.assertIn("github core used: not measured", err)
             self.assertNotIn("->", out + err)
         code, calls, _, err = run_body(self.tmp, "a/x alice\n", {"cleanup-once": 1}, gh=failing)
-        self.assertEqual((code, len(calls)), (1, 4), err)  # the measurement does not change the result
+        self.assertEqual((code, len(calls)), (1, 5), err)  # the measurement does not change the result
 
     def test_no_gh_on_path_is_a_reason_too(self):  # AC4
         body = service.USED + 'echo "u0=[$$u0]"'
