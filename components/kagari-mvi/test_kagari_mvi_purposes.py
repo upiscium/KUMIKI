@@ -72,7 +72,7 @@ class PurposeLimitTest(unittest.TestCase):
             runner = FakeRunner({})
             runner.reviewer = "tsumgi"
             seen = []
-            runner.run_tsumgi_review = lambda w, n, c, prompt: seen.append(prompt) or {"text": ""}
+            runner.run_tsumgi_review = lambda w, n, c, prompt, extra="": seen.append(prompt) or {"text": ""}
             ex.AgentSteps.run_review(runner, "w", "r", 1, ["c"], "diff", report)
             self.assertEqual("do not answer TESTS: PASS" in seen[0], cut)
         self.assertIn("UNKNOWN if there is no declaration or you cannot tell", " ".join(ex.REVIEW_RULES.split()))

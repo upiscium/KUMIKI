@@ -48,7 +48,7 @@ AGENT_TOOLS = "Bash,Read,Edit,Write,Glob,Grep"
 # settings at any depth, and CI workflows. The runner checks the commit before pushing.
 INSTRUCTION_FILES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md")
 PROTECTED_GLOBS = tuple("**/" + name for name in INSTRUCTION_FILES) + (
-    "**/.claude/**", ".github/workflows/**")
+    "**/.claude/**", ".github/workflows/**", ".kumiki/**")  # .kumiki/: the oracle (ADR-0016 D2)
 REVIEW_TOOLS = "Read,Grep,Glob"  # no Bash, no editing, no Web (I-3)
 MAX_DIFF_CHARS = 200_000
 AGENT_TIMEOUT = 3600
@@ -72,8 +72,8 @@ AGENT_RULES = """You implement exactly one GitHub Issue for the KAGARI MVI worke
   and opens the pull request for you.
 - Network and credential commands (curl, wget, gh, git push, ssh, sudo, ...) are denied by the permission
   rules, also behind env, bash -c or $(...). A permission ledger grant cannot allow them.
-- Do not change CLAUDE.md, CLAUDE.local.md, AGENTS.md, `.claude/` or `.github/workflows/` unless the Issue
-  lists the path under `### 変更する保護ファイル`. Other changes there stop the run before push.
+- Do not change CLAUDE.md, CLAUDE.local.md, AGENTS.md, `.claude/`, `.github/workflows/` or `.kumiki/` unless
+  the Issue lists the path under `### 変更する保護ファイル`. Other changes there stop the run before push.
 - The Issue's test command, which the host re-runs to decide the result: {test}
 - Just before the status line, declare what each test is for (the host posts it as is;
   it does not decide the result):
@@ -149,8 +149,7 @@ def protected_paths(paths: Sequence[str]) -> List[str]:
     """Changed paths that a human must review before anything is pushed."""
     return [path for path in paths
             if path.rsplit("/", 1)[-1] in INSTRUCTION_FILES or ".claude" in path.split("/")
-            or path.startswith(".github/workflows/")]
-
+            or path.startswith((".github/workflows/", ".kumiki/"))]
 
 
 
@@ -286,8 +285,10 @@ class AgentSteps:
 
     def run_review(self, workdir: str, review_dir: str, number: int, criteria: List[str],
                    diff: str, test_report: str, declared: Optional[Dict[str, List[str]]] = None,
-                   body: Optional[str] = None) -> Dict[str, Any]:
-        """`body` is the whole Issue body, never cut (#691): criteria may point at its other sections."""
+                   body: Optional[str] = None, oracle: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """`body` is the whole Issue body, never cut (#691): criteria may point at its other sections.
+        `oracle` (kagari_mvi_oracle.for_review, #693) goes whole before the body, with one more rule."""
+        extra = oracle["rule"] if oracle else ""
         settings = {"permissions": {"allow": ["Read", "Glob", "Grep"],
                                     "deny": ["Bash", "Edit", "Write", "NotebookEdit", "Agent",
                                              "WebFetch", "WebSearch"]},
@@ -299,6 +300,7 @@ class AgentSteps:
             test_report, diff))
         if body:
             prompt = "%s:\n%s\n[end of the Issue body]\n\n%s" % (ISSUE_BODY_HEADING, body.strip("\n"), prompt)
+        prompt = (oracle["section"] if oracle else "") + prompt
         if "omitted by the runner)" in test_report or TRUNCATED in test_report:
             prompt = ("NOTE: the declared test purposes below were cut by the runner (see the "
                       "'omitted by the runner' or 'truncated by the runner' line). Some tests or "
@@ -309,12 +311,12 @@ class AgentSteps:
                           "\n".join("- " + d for d in declared["decided"]) or "(none)",
                           "\n".join("- " + d for d in declared["delegated"]) or "(none)")) + prompt
         if self.reviewer == "tsumgi":
-            outcome = self.run_tsumgi_review(workdir, number, criteria, prompt)
+            outcome = self.run_tsumgi_review(workdir, number, criteria, prompt, extra)
             outcome["delegation"] = delegation_verdict(outcome["text"]) if declared is not None else None
             return outcome
         outcome = self.launch_claude(workdir, review_dir, "issue-%d-review" % number, REVIEW_TOOLS,
                                      settings, REVIEW_RULES.format(access="The current directory is "
-                                     "a checkout of the PR head; you may only read it."), prompt,
+                                     "a checkout of the PR head; you may only read it.") + extra, prompt,
                                      mark=new_mark(self.slug, number, "review"))
         outcome["verdicts"] = review_verdicts(outcome["text"], len(criteria))
         outcome["tests"] = tests_verdict(outcome["text"])
@@ -324,9 +326,9 @@ class AgentSteps:
         return outcome
 
     def run_tsumgi_review(self, workdir: str, number: int, criteria: List[str],
-                          prompt: str) -> Dict[str, Any]:
+                          prompt: str, extra: str = "") -> Dict[str, Any]:
         """One TSUMGI request, a model family other than the implementer's (ADR-0007 D6)."""
-        reply = tsumgi.chat(self.run, REVIEW_RULES.format(access="You cannot read files."), prompt,
+        reply = tsumgi.chat(self.run, REVIEW_RULES.format(access="You cannot read files.") + extra, prompt,
                             "review issue-%d" % number,
                             os.path.join(workdir, "logs", self.slug, "issue-%d-tsumgi.jsonl" % number))
         tokens = ("tokens in %s / out %s" % (reply["input_tokens"], reply["output_tokens"])

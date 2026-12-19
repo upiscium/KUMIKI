@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple
 
 from kagari_mvi_exec import Blocked
+from kagari_mvi_oracle import TOO_LARGE
 from kagari_mvi_secrets import FILE_PROBLEM, NAMES_PROBLEM
 from kagari_mvi_update_pr import CONFLICT, TEST_FAILS
 
@@ -29,6 +30,8 @@ STEPS = {
                     "and delete the branch, then remove kagari:blocked."),
     "secrets": ("Put the secrets file in place as the reason says (path, owner, mode, names), "
                 "then remove kagari:blocked."),
+    "oracle": ("Make `.kumiki/oracle/` on the default branch smaller (a human decides what to cut), "
+               "then remove kagari:blocked."),
     "env": "Fix the environment, credentials or external service the agent named, then remove kagari:blocked.",
 }
 # Blocked messages of the push stage (kagari_mvi_push.py builds them from these).
@@ -57,6 +60,8 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
             return OPERATIONAL, STEPS["secrets"]
         if message.startswith("Timed out after") and ("clone lock" in message or "push lock" in message):
             return OPERATIONAL, STEPS["temp"]
+        if message.startswith(TOO_LARGE):
+            return OPERATIONAL, STEPS["oracle"]
         if message.startswith(CONFLICT):
             return HUMAN_DECISION, STEPS["conflict"]
         if message.startswith(TEST_FAILS):

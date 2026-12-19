@@ -217,6 +217,28 @@ class RunOnceTest(unittest.TestCase):
         self.assertIn("allowed by the Issue): `.github/workflows/ci.yml`", report)
         self.assertIn("allowed by the Issue): `CLAUDE.md`", report)
 
+    def test_kumiki_change_blocks_before_push_unless_the_issue_allows_it(self):  # #693 AC1
+        for allow, code in ((None, 1), ("- `.kumiki/`", 0), ("- .kumiki/oracle/never.md", 0), ("- .kumiki/other/", 1)):
+            routes, target = self.routes(), issue(7, [mvi.APPROVED])
+            if allow:
+                target["body"] += "\n### 変更する保護ファイル\n%s\n" % allow
+            routes[("GET", "repos/o/r/issues?")] = [target]
+            runner = FakeRunner(routes)
+            runner.outputs["diff --cached --name-only"] = ".kumiki/oracle/never.md\0src/a.py\0"
+            with self.subTest(allow=allow):
+                self.assertEqual(self.run_worker(runner), code)
+                self.assertEqual(any("push" in args for args, _, _ in runner.calls), code == 0)
+                self.assertEqual(len(runner.api_calls("POST", "repos/o/r/pulls")), 1 if code == 0 else 0)
+                if code:
+                    self.assertEqual(runner.added_labels(), [mvi.RUNNING, mvi.BLOCKED])
+                    self.assertIn("need a human decision, so nothing was pushed: `.kumiki/oracle/never.md`.",
+                                  self.comments(runner, 7)[0])
+                else:
+                    self.assertIn("allowed by the Issue): `.kumiki/oracle/never.md`", self.comments(runner, 70)[0])
+                claude = next(args for args, _, _ in runner.calls if "stream-json" in args)
+                deny = json.loads(next(a for a in claude if a.startswith("--settings="))[11:])["permissions"]["deny"]
+                self.assertEqual(any(rule.endswith("/wt/o__r/issue-7/.kumiki/**)") for rule in deny), allow is None)
+
     def test_protected_change_not_listed_still_blocks(self):
         routes = self.routes()
         allowed = issue(7, [mvi.APPROVED])
@@ -258,6 +280,9 @@ class RunOnceTest(unittest.TestCase):
                    ".github/workflows/ci.yml", "src/claude.md", "docs/.github/workflows/x",
                    ".github/CODEOWNERS", "src/main.py"]
         self.assertEqual(ex.protected_paths(changed), changed[:5])
+        kumiki = [".kumiki/oracle/never.md", ".kumiki/x", ".kumiki/oracle/a.local.md", "docs/.kumiki/x", ".kumikix/y"]
+        self.assertEqual(ex.protected_paths(kumiki), kumiki[:3])  # #693: all of the root `.kumiki/`
+        self.assertIn(".kumiki/**", ex.PROTECTED_GLOBS)
 
     def test_committed_settings_local_blocks_before_claude(self):
         fake = FakeRunner(self.routes())
