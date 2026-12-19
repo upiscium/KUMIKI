@@ -21,7 +21,7 @@ class ReviewOnceTest(unittest.TestCase):
                                                                  mvi.REVIEWED])],
             ("GET", "repos/o/r/pulls?"): [{"number": 70}],
             ("DIFF", "repos/o/r/pulls/70"): "diff --git a/greet.py b/greet.py\n+def greet(): ...\n",
-            ("GET", "repos/o/r/pulls/70"): {"number": 70, "head": {"sha": "abc123"}, "base": {"sha": "base123"}},
+            ("GET", "repos/o/r/pulls/70"): {"number": 70, "head": {"sha": "abc123"}, "base": {"sha": "base123", "repo": {"default_branch": "main"}}},
             ("GET", "user"): {"login": "runner"},
             ("GET", "repos/o/r/issues/70/comments"): comments if comments is not None else [
                 {"user": {"login": "runner"},

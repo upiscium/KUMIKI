@@ -21,7 +21,7 @@ KAGARI の目的は、簡単かつ安全に Agent 開発をすることです。
 - **責任を持つこと**：
   - 人間の判断の関門。承認ラベルを付けるのも、merge するのも人間です。
   - GitHub の資格情報の分離。Claude は GitHub の資格情報を持たず、commit・push・PR・ラベルは runner が扱います。
-  - 誤操作の防止。指示ファイル（`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`）、`.claude/`、`.github/workflows/` の変更は、Issue で許していなければ push せずに止めます。
+  - 誤操作の防止。指示ファイル（`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`）、`.claude/`、`.github/workflows/`、`.kumiki/`（oracle。下の「oracle（`.kumiki/oracle/`）」）の変更は、Issue で許していなければ push せずに止めます。
   - 検証。runner がテストを実行し直し、別のセッションがレビューします。
 - **責任を持たないこと**：
   - 記録やレビューを欺く行為、Claude の資格情報の流出、root やホストの侵害への対策。
@@ -497,14 +497,14 @@ Issue 本文に `### 実行役：pi`（`### Executor: pi`）の見出しがあ�
      - Bash は原則として許可します（User 判断 2026-11-11）。ビルド、lint、テストなどを自由に実行できます。Bash は `kagari-agent` として動き、GitHub の資格情報を持たないので、安全の境界は OS のユーザー分離に置きます。
      - 拒否する操作：ネットワークや資格情報に関わるコマンド（`curl` `wget` `gh` `git push` `git remote` `ssh` `scp` `sudo` `su` `nc` `ncat` `socat` `telnet`）と、`Agent` `WebFetch` `WebSearch` `NotebookEdit` です。これは誤操作を防ぐためのもので、境界ではありません。
      - `Edit` と `Write` は worktree の中に限ります。headless なので、許可されていない操作は確認を待たずに拒否されます。
-     - 保護するファイル（指示ファイル、`.claude/`、`.github/workflows/`）への `Edit` と `Write` は拒否します。うっかりの書き換えを減らすためのもので、Bash で書いた場合は次の commit の段階で止めます。Issue の `### 変更する保護ファイル` に項目が 1 つ以上ある場合は、この拒否ルールを付けず、commit の段階の確認だけで判定します。
+     - 保護するファイル（指示ファイル、`.claude/`、`.github/workflows/`、`.kumiki/`）への `Edit` と `Write` は拒否します。うっかりの書き換えを減らすためのもので、Bash で書いた場合は次の commit の段階で止めます。Issue の `### 変更する保護ファイル` に項目が 1 つ以上ある場合は、この拒否ルールを付けず、commit の段階の確認だけで判定します。
    - 認証エラーの扱い：`Not logged in`、`Login expired`、`401` などで終わった場合は、`blocked` を付けて「kagari-agent の再ログインが必要」とコメントします。リトライはしません。
    - 利用上限の扱い（#481）：Claude が利用上限のエラー（`usage_limit_reached`、HTTP 429）で終わった場合は、`blocked` にしません。実装の失敗ではなく、時間がたてば直るためです。`kagari:running` を外して Issue を元の状態に戻し、上限が戻る時刻を Issue にコメントして（同じ時刻のコメントは重ねません）、終了コード 3 で終わります。上限が戻った後の次の実行が、その Issue をもう一度取ります。認証エラーの判定より先に見分けます。
 6. **commit する**（段階 `commit`、`kagari-runner` が実行）
    - worktree の中にある `.git` ファイルは `kagari-agent` が書き換えられるので、使いません。git の管理ディレクトリを `--git-dir` で明示して指定します。
    - `core.hooksPath=/dev/null` と `core.fsmonitor=false` を指定し、`--no-verify` を付けて、すべての変更を commit します。ただし、テストやビルドで生成されるファイルと、パッケージのキャッシュ（`__pycache__`、`*.pyc`、`.pytest_cache`、`node_modules`、`.mypy_cache`、`.npm-cache`、`.npm`、`.cache`、`.yarn/cache`、`.pnpm-store`。どの階層にあっても）は commit しません。これらの場所にある変更は、リポジトリで管理しているファイルでも commit しません。npm のキャッシュが worktree の中に作られ、PR に入ったことがあるため（upiscium/MUSUBI#40）です。外した変更は通知しません。リポジトリで管理している `.cache/` などの中身を変える Issue では、その変更が commit に入らず、runner によるテストの再実行で失敗として表れることがあります。
    - 変更が無い場合は、PR を作らずに `blocked` にします。
-   - 保護するファイルが変わっていて、Issue の `### 変更する保護ファイル` に書かれていない場合は、commit を worktree に残したまま、push も PR の作成もせずに `blocked` にします。コメントには、そのファイルを列挙します。保護するのは、どの階層にある `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.claude/` と、リポジトリ直下の `.github/workflows/` です。
+   - 保護するファイルが変わっていて、Issue の `### 変更する保護ファイル` に書かれていない場合は、commit を worktree に残したまま、push も PR の作成もせずに `blocked` にします。コメントには、そのファイルを列挙します。保護するのは、どの階層にある `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`.claude/` と、リポジトリ直下の `.github/workflows/` と、リポジトリ直下の `.kumiki/` の下すべて（#693）です。
    - Issue で許した保護ファイルが変わった場合は、push し、PR のテスト結果のコメントにそのファイルを列挙します。merge するときに確かめてください。
 7. **テストを実行し直す**（段階 `test`）：合否を決めるのは、この結果だけです。Claude の自己申告では決めません。
    - まず、その Issue の目印を持つ `kagari-agent` のプロセスを止めます。
@@ -529,6 +529,7 @@ Issue 本文に `### 実行役：pi`（`### Executor: pi`）の見出しがあ�
 1. **Issue を選ぶ**：対象は、open で、`kagari:approved` と `kagari:implemented` が付いていて、running / reviewed / blocked のどれも付いていない Issue です。その中で最も古い 1 件を選び、`kagari:running` を付けます。
 2. **入力を集める**：レビュアーに渡すのは、Issue 本文の全文と、次の 3 つと、PR の先頭の checkout（手順 3）です。実装セッションの会話は渡しません。Issue のコメントも渡しません（承認の後に誰でも書けるため）。
    - **Issue 本文の全文**（#691 で本文も渡すようにした）：ADR-0007 の「独立レビューの起動」は、渡すものを受入条件・差分・テスト結果としていますが、受入条件が本文のほかの節（`### 要件` の番号など）を指すと、その文面が無いために `UNKNOWN` になりました（2026-12-18、PR #690 の AC7）。そこで、プロンプトの先頭（受入条件の前）に、見出し `Issue body (for reference: the requirements the criteria refer to)` を付けて本文を切り詰めずに入れます。Claude のレビュアーと TSUMGI のレビュアーの両方です。本文は、受入条件が参照する要件の意味を知るために読むもので、判定の根拠は差分・ファイル・テスト結果のままです。本文にあって受入条件に無いことは、判定（`AC<n>:` の行）に入れず、`DEVIATION:` に書きます。判定の数と形、受入条件の読み取りは変わりません。
+   - **oracle**（#693）：対象リポジトリに oracle があるときは、その全ファイル（公開の部分）を、Issue 本文より前に入れます。詳しくは下の「oracle（`.kumiki/oracle/`）」を見てください。oracle が無いリポジトリでは、入力も規則も変わりません。
    - checkout を渡すのは、#406 の文面（入力は 3 つだけ）から外れます。根拠をファイルと行で示せるようにするためで、この判断は実装時に決めました。
    - Issue の受入条件（`### 受入条件` の箇条書き）
    - `kagari/issue-N` の open な PR の差分。GitHub の API（300 ファイルを超えると取れない）は使わず、runner の clone で PR の `base.sha` と `head.sha` を fetch して、`git diff <base>...<head>` から作ります（fetch できないときは `inputs` の段階で `failed` にして理由を書きます）。**削除だけのファイルは、中身を載せず、ディレクトリごとのファイル数の一覧にして、差分の末尾に置きます**。追加・変更・改名のファイルは中身の差分を載せ、一覧より前に置きます。差分の先頭に、削除したファイルを要約したこと（review_dir には無いこと）を 1 行で書きます。そのうえで 200,000 文字を超える部分は切り詰め、残りはファイルを読むよう伝えます（編集が、削除の一覧より先に残ります）。
@@ -561,6 +562,19 @@ Issue 本文に `### 実行役：pi`（`### Executor: pi`）の見出しがあ�
 すべての変更に独立レビューを行うのが既定のルールです（ADR-0010 D3）。`review-once` を飛ばして人間が直接 Ready にする運用はしません。
 
 途中で失敗した場合や、認証エラーの場合は、`run-once` と同じく `blocked` にします。利用上限に当たった場合は、`blocked` にも `reviewed` にもせず、`run-once` と同じく Issue を元に戻して終了コード 3 で終わります（#481。`--reviewer tsumgi` は Claude を使わないので、この動きの対象ではありません）。レビュアーが終了コード 0 で終わったのに、結果がエラーだった場合や、結果が無かった場合は、`blocked` にはしません。コメントに「reviewer session: ended with an error」と記録し、判定が無い受入条件を UNKNOWN にしたうえで、`reviewed` を付けます。
+
+## oracle（`.kumiki/oracle/`）（#693、ADR-0016 段階 b-1）
+
+oracle は、対象リポジトリが「どの変更でも守ること」を書いたファイルの集まりです。対象リポジトリの `.kumiki/oracle/` に置き、索引は `oracle.md` です（ADR-0016 D1）。この段階で runner がするのは、次の 3 つだけです。oracle をもとに承認・merge・close を自動で行うことは、まだしません（後続の Issue）。oracle の中身（書式など）も検査しません。
+
+- **保護ファイルにする**：リポジトリ直下の `.kumiki/` の下すべてが、保護ファイルです（ADR-0016 D2）。agent が変えたとき、Issue の `### 変更する保護ファイル` に書かれていなければ、commit を worktree に残して push の前に `blocked` にします。書かれていれば push し、テスト結果のコメントにそのファイルを列挙します。Claude の `Edit`・`Write` の拒否ルール（`permissions.deny`）にも `.kumiki/**` を入れます（ほかの保護ファイルと同じく、Issue に宣言が 1 つでもあれば付けません）。PreToolUse hook（台帳）の保護ファイルの判定には、`.kumiki/` を足していません。止めるのは commit の段階の確認です。
+- **main の版を読む**：`kagari_mvi_oracle.py` の `load` が、runner の clone で既定のブランチを `git fetch` し、`origin/<既定のブランチ>` の commit から `git ls-tree` と `git show` で読みます。作業ツリーも、PR のブランチ（head）も、PR の base のブランチ名も使いません。PR が oracle を書き換えて、その PR 自身を判断させることを防ぐためです。既定のブランチの名前は、PR の base のリポジトリの `default_branch`（GitHub の PR の応答）から取ります。取れないときは、oracle 無しとは扱わず、失敗にします。
+  - 読むのは `.kumiki/oracle/` の下（下の階層も含む）のファイルです。**`*.local.md`（非公開の条項）と `.gitignore` は、main に commit されていても読みません**（非公開の条項の届け方は、後続の Issue で決めます）。
+  - `.kumiki/oracle/oracle.md` が無いリポジトリは「oracle 無し」で、今までと同じに動きます。ブランチを fetch できない・読めないときは、「oracle 無し」にはせず、`review` の段階で失敗にします。
+  - 読み込みの結果には、oracle の版（`.kumiki/oracle/` を最後に変えた commit の SHA）が入ります。
+- **レビュアーに渡す**：`review-once` は、Claude のレビュアーにも TSUMGI のレビュアーにも、oracle の全ファイルを、ファイル名つき（`--- file: .kumiki/oracle/never.md ---`）で、プロンプトの先頭（Issue 本文より前）に入れます。見出しには、既定のブランチの名前と oracle の版を書きます。oracle があるときだけ、レビュアーの規則に 1 項を足します：PR が oracle の条項（`never.md` など）に反していれば、`DEVIATION:` に、ファイル名と条項を引用して書く。oracle は、受入条件の判定（`AC<n>:` の行）の根拠にはしない。
+  - **大きさ**：oracle の合計が 200,000 文字を超えるときは、切り詰めずに、レビューを送らないで `blocked [OPERATIONAL]`（段階 `review`）にします。`Next:` に、既定のブランチの `.kumiki/oracle/` を小さくするよう書きます。TSUMGI の入力の上限の扱いは今のままで、oracle を足したせいで上限を超える PR は、送らずにすべて UNKNOWN になります。
+  - `run-once` は oracle を読みません。実装する agent には渡しません。
 
 ## `update-once` の動作（#604）
 

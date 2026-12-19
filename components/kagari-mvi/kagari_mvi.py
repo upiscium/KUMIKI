@@ -34,7 +34,7 @@ from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 from kagari_mvi_update_pr import UpdateSteps
 import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger, kagari_mvi_consts as consts, kagari_mvi_secrets as secret  # noqa: E401
-import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update  # noqa: E401
+import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update, kagari_mvi_oracle as oracle  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_api as api, kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -179,7 +179,7 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
             stage = "checkout"
             review_dir = self.prepare_review_dir(workdir, number, head)  # unused by TSUMGI
             stage = "review"
-            outcome = self.run_review(workdir, review_dir, number, criteria, diff, test_report, declared, issue.get("body"))
+            outcome = self.run_review(workdir, review_dir, number, criteria, diff, test_report, declared, issue.get("body"), oracle.for_review(self.run, os.path.join(workdir, "repos", self.slug), pr))  # main's oracle (#693)
             ready, note = ready_decision(outcome, fresh, test_report)
             not_ready = None
             if ready:
