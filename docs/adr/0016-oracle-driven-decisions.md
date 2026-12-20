@@ -108,6 +108,14 @@ oracle に根拠がある（条項を引用できる）とき、次を自動で�
 - 事後の確認の間隔と、SAYORI との連携の形。
 - Claude のセッションの作業規約（CLAUDE.local.md）と、設計セッションの記憶にある「判断はモーダルで聞く」の改め方。
 
+## 追補（2026-12-20、User 判断）：非公開の条項の置き場所
+D1・D2 の `*.local.md` を、次のとおり改める。
+- 非公開の条項は、`.kumiki/oracle/privates/` の下に、公開の側と同じ分け方の Markdown（例：`.kumiki/oracle/privates/criteria.md`）で置く。`.kumiki/oracle/.gitignore` に `privates/` を書き、ディレクトリごと commit しない。
+- 根拠に引用するときは `.kumiki/oracle/privates/criteria.md#C2` の形にし、公開の Issue・PR・コメントには、この番号だけを書き、中身を書き写さない。
+- runner の読み込み（#693）は commit されたファイルだけを読むので、`privates/` は読まれず、レビュアーにも渡らない。`.kumiki/` 全体の保護（D2）も、そのまま効く。KAGARI のコードの変更は要らない（`*.local.md` を除く処理は残してよい）。
+- runner への届け方（段階 b-3）は、`.kumiki/oracle/privates` をホストの共有の場所（例：`/srv/kagari-oracle/<owner>__<repo>/`）への symlink にする案とし、b-3 で確定する。
+- 理由：名前の付け間違い 1 つで非公開の条項が公開されることを、ディレクトリ単位の除外で防ぐ。公開と非公開が同じ oracle の下にそろい、runner への届け方も symlink 1 本で済む。
+
 ## 実施の記録
 - 2026-12-19：段階 b-1（`.kumiki/` の保護、既定のブランチの oracle の読み込み、独立レビューへの受け渡し）を #693（PR #695）で実装した。既定のブランチが読めないときは、oracle 無しとせずにレビューを止める。oracle の上限は 200,000 文字（どちらも PR #695 での判断を User が承認）。
 - 2026-12-19：最初の oracle として、SAYORI の `.kumiki/oracle/` を置いた（upiscium/SAYORI#48）。SAYORI では、Epic の子 Issue の close（本番で 3 日続けて届いたとき）と、設計セッションの PR の merge（別のセッションの独立レビューがすべて PASS のとき）も、oracle で自動にした。
