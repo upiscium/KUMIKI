@@ -34,7 +34,7 @@ from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 from kagari_mvi_update_pr import UpdateSteps
 import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger, kagari_mvi_consts as consts, kagari_mvi_secrets as secret  # noqa: E401
-import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update, kagari_mvi_oracle as oracle, kagari_mvi_merge as merge  # noqa: E401
+import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update, kagari_mvi_oracle as oracle, kagari_mvi_merge as merge, kagari_mvi_retry as retry  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_api as api, kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -288,6 +288,9 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
             stage = "find-existing-pr"
             pr = self.find_open_pr(number)
             problem = None
+            if pr is not None:  # a failed runner Draft PR, approved again, is closed and redone (#707)
+                problem = retry.close_for_retry(self, pr, number, events, branch_name(number))
+                pr = pr if problem else None
             if pr is None:
                 stage = "worktree"
                 base = self.api("GET", self.repo_path())["default_branch"]
@@ -313,10 +316,6 @@ class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, Update
                     problem = ("Draft PR #%d was created, but status is `%s` and the test "
                                "exit code is %d. See the PR comment." % (
                                    pr["number"], outcome["status"], code))
-            else:
-                problem = ("PR #%d for `%s` already exists and its test result is not re-checked. "
-                           "Review it, or close it and delete the branch to retry."
-                           % (pr["number"], branch_name(number)))
             stage = "labels"
             if problem is not None:
                 raise Blocked(problem)

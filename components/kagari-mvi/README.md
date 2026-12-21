@@ -480,7 +480,14 @@ Issue 本文に `### 実行役：pi`（`### Executor: pi`）の見出しがあ�
    - `### 全体ロジック`・`### 置く理由`・`### 却下した置き場所` のどれかが無いか、中身が空である。コメントに、欠けている見出しを書きます（ADR-0011 の追補、#452）。
    - `### 秘密情報` の名前が使えない形である（`blocked [HUMAN_DECISION]`）か、ホストの秘密情報のファイルが使えない（`blocked [OPERATIONAL]`）。「Issue の書き方」の「秘密情報」を見てください（#437）。
 3. **ロックを取る**：`kagari:running` を付けます。
-4. **worktree を用意する**：`kagari/issue-N` の open な PR が既にあれば、PR を増やさずに `blocked` にします。その PR のテストを確かめ直していないので、`implemented` にはしません。やり直す場合は、PR を close し、ブランチを削除してください。PR が無い場合は、次のように準備します。
+4. **worktree を用意する**：`kagari/issue-N` の open な PR が既にあるときは、次のとおりです（#707）。
+   - 次をすべて満たすと、失敗した runner の Draft PR とみなし、閉じてやり直します。(a) Draft で、head が対象のリポジトリ自身で、作者が runner のログインである。(b) commit がちょうど 1 つで、題が `kagari-mvi: implement #N` で、その SHA が PR の head と同じである。(c) Issue の最後の `kagari:approved` の付与が、PR の作成より後である。人間が直して承認し直したときの動きです。
+   - 閉じる前に、PR に 1 件コメントします（再承認によりやり直すこと、閉じる head の SHA、元に戻す方法＝PR を reopen する前に、その SHA からブランチを作り直す）。コメントか close に失敗したら、やり直さず、次の条件を満たさないときと同じく `blocked` にします。
+   - 閉じた後は、PR が無い場合と同じです。リモートのブランチは、下の `orphan_branch` の処理（runner の commit 1 つだけなら削除）に任せ、新しい削除はしません。強制 push はしません。close の後に利用上限や API の失敗で止まっても、次の実行は、PR が無い Issue として続けます。
+   - 1 つでも満たさない（Ready の PR、人間の commit がある PR など）ときは、PR もブランチも変えず `blocked` にし、理由に満たさなかった条件を書きます。その PR のテストを確かめ直していないので、`implemented` にはしません。この場合は、PR を確かめるか、PR を close してブランチを削除してください。
+   - Draft PR を作った後の失敗（テストの失敗、エージェントの `BLOCKED`）の `Next:` は、Issue かコードを直し、`kagari:blocked` を外して `kagari:approved` を付け直す手順です。PR を作る前の失敗の `Next:` は変わりません。
+
+   PR が無い場合は、次のように準備します。
    - `<workdir>/repos/O__R` を clone します。既にあれば fetch します。
    - `<workdir>/wt/<owner>__<repo>/issue-N` に、`origin/<既定ブランチ>` からブランチ `kagari/issue-N` の worktree を作ります。グループで書き込めるように umask は 002 にします。
 5. **Claude に実装させる**（段階 `claude`）：`kagari-agent` として `claude -p` を起動します。
