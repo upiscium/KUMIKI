@@ -1,7 +1,7 @@
 # ADR-0017: KAGARI v0.4.0 の範囲と、RC から GA までの条件
 
-- **Status:** Proposed（2026-12-22。PR の merge による User の承認で Accepted にする）
-- **Human decision:** 2026-12-22 に User が次の方針を決めた：次の GA は v0.4.0 とし、今 main にある機能で固める。GA の運用の条件は、48 時間・Issue 5 件以上・手作業の復旧 0 回とする。失敗した Draft PR が残る Issue は、再承認されたら runner が自動でやり直す。
+- **Status:** Accepted（2026-12-22、PR #708 の merge による User の承認）
+- **Human decision:** 2026-12-22 に User が次の方針を決めた：次の GA は v0.4.0 とし、今 main にある機能で固める。GA の運用の条件は、48 時間・Issue 5 件以上・手作業の復旧 0 回とする。競合した PR の手での解消は、復旧に数えない。失敗した Draft PR が残る Issue は、再承認されたら runner が自動でやり直す。
 - **Issue:** #706
 - **Related:** ADR-0001（タグとリリースは User）、ADR-0012、ADR-0013（v0.3.0 の条件。変えない）、ADR-0014、ADR-0015、ADR-0016
 
@@ -44,7 +44,7 @@
 ### D5 — GA の条件
 1. 最後の rc を caspar に反映してから 48 時間、timer での運用が続いている。ホストの再起動や `nixos-rebuild switch` による中断では数え直さないが、timer が止まっていた時間は 48 時間に含めない。
 2. その間に、承認済みの Issue を 5 件以上、`reviewed` まで処理している。確認用の sandbox の Issue も数える。
-3. その間の、手作業の復旧が 0 回である。復旧とみなす作業は、KAGARI を動かし続けるために、KAGARI の service・timer・設定・`/srv/kagari`・`kagari/issue-N` のブランチを手で変える操作とする。KAGARI と無関係な `nixos-rebuild switch` やホストの再起動、承認、Issue の本文の修正、merge、計画した再ログイン、競合した PR の解消（D3 で範囲外）は数えない。D2-2 の自動のやり直しが入るので、失敗した PR を手で閉じてブランチを消す作業も、復旧に数える。
+3. その間の、手作業の復旧が 0 回である。復旧とみなす作業は、KAGARI を動かし続けるために、KAGARI の service・timer・設定・`/srv/kagari`・`kagari/issue-N` のブランチを手で変える操作とする。KAGARI と無関係な `nixos-rebuild switch` やホストの再起動、承認、Issue の本文の修正、merge、計画した再ログイン、競合した PR の解消（D3 で範囲外）は数えない。D2-2 の自動のやり直しが入るので、失敗した PR を手で閉じてブランチを消す作業も、復旧に数える（競合した PR は除く）。
 4. その間の `blocked` がすべて分類され、`blocked` と service の失敗のそれぞれの原因を、#706 のコメントに記録している。
 5. rc の後にコードを直したら、新しい rc を出し、1〜4 を数え直す。文書だけの変更では数え直さない。
 
