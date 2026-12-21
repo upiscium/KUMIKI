@@ -308,7 +308,7 @@ NixOS では、命令的な `install` は使いません（`/etc` と systemd �
 2. caspar で `services.kagari-mvi.enable = true` と `targets` を足して `nixos-rebuild switch`、上の手順で `gh` と Claude にログインします。まず sandbox だけで `run-once`・`review-once` を確かめてから、残りの対象を移します。
 3. 30003 で `sudo python3 /opt/kagari/kumiki/components/kagari-mvi/kagari_mvi.py uninstall`（ユーザー・`/srv/kagari` を消すなら `--purge`）。
 
-**未確認**：module の評価と、caspar での動作は、`nix` がこのホストで使えないため、実機で確かめる前です（Python 側では、一覧と unit・設定の中身が `install` と一致することまでを確かめています）。
+**確認済み**（2026-12-13、caspar、#504）：module を有効にした `nixos-rebuild switch`、sandbox の Issue の実装とレビューの一周、3 つの対象の並行した周期と Orientation。**未確認**：module を外したときに、導入したものが無くなること。
 
 ## 使い方
 
@@ -416,7 +416,7 @@ WantedBy=timers.target
 ```
 
 - **`PATH`**：system service の既定の `PATH` には、nix の profile が入りません。`just` と、`just` が呼ぶ `python3`・`gh`・`git`・`sudo` を探せる `PATH` が要ります。例は、LXC（Ubuntu）の `kagari-runner` で `command -v just` が `/nix/var/nix/profiles/default/bin/just` だったための書き方です。`sudo -u kagari-runner -H sh -lc 'command -v just python3 gh git sudo'` で確かめて、ホストに合わせてください。
-- **`SuccessExitStatus=3`**：終了コード 3 は、Claude の利用上限に当たって Issue を元に戻したことを表し、失敗ではありません（#481）。これを成功として扱わないと、systemd が `ExecStart` の残りを飛ばし、利用上限と関係の無い `cleanup-once` まで止まります。それ以外の終了コード（1 と 2）は失敗として、残りを飛ばします。人間が見る必要があるためです。失敗しても timer は止まらず、間隔（既定は 10 分。`--interval` で変えた分）の後にもう一度起動する想定です（`failed` の後の再起動は**未確認**）。手順 4〜9 の失敗では Issue に `kagari:blocked` が付き、そのラベルを外すまで再処理されません。繰り返し起動されるのは、`blocked` が付かない失敗（Issue の選択時の API の失敗、`cleanup-once` の失敗、ラベル操作そのものの失敗）です。`journalctl -u kagari-mvi.service` と、Issue の `blocked` のコメントを見てください。
+- **`SuccessExitStatus=3`**：終了コード 3 は、Claude の利用上限に当たって Issue を元に戻したことを表し、失敗ではありません（#481）。これを成功として扱わないと、systemd が `ExecStart` の残りを飛ばし、利用上限と関係の無い `cleanup-once` まで止まります。それ以外の終了コード（1 と 2）は失敗として、残りを飛ばします。人間が見る必要があるためです。失敗しても timer は止まらず、間隔（既定は 10 分。`--interval` で変えた分）の後にもう一度起動します（`failed` の後の再起動は、caspar で確認済み、2026-12-21）。手順 4〜9 の失敗では Issue に `kagari:blocked` が付き、そのラベルを外すまで再処理されません。繰り返し起動されるのは、`blocked` が付かない失敗（Issue の選択時の API の失敗、`cleanup-once` の失敗、ラベル操作そのものの失敗）です。`journalctl -u kagari-mvi.service` と、Issue の `blocked` のコメントを見てください。
 - **`TimeoutStartSec=3h`**：1 つのリポジトリの最悪は、`run-once` が約 1 時間（`AGENT_TIMEOUT`）とテストが約 30 分（`TEST_TIMEOUT`）、`review-once` が約 1 時間、`cleanup-once` が数分です。この値が、全部の `ExecStart=` の合計に掛かるのか、それぞれに掛かるのかは、**未確認**です。合計に掛かる場合に備えて、1 つのリポジトリで 3 時間にしています。リポジトリを増やすときは、増やした数に合わせて延ばしてください。`work-once` は 1 回の service で最大 3 件（`--max-issues`）を処理するので、最悪の実行時間は、件数に比例して伸びます（1 件が最悪で約 2.5 時間なら、3 件で約 7.5 時間）。ただし、実測では 1 件が数分で終わるので、通常は 3 時間に収まります。最悪まで備えるなら、`TimeoutStartSec` を件数に合わせて延ばすか、`--max-issues` を減らしてください（この Issue では 3h のままにしました。実機の最悪値は**未確認**です）。`Type=oneshot` の既定は無制限なので、この値を超えると systemd が service を止めます。worker が止められたときにラベルを戻す処理が無ければ、処理中の Issue に `kagari:running` が残り、自動では復旧しません（「既知の限界」の「止まった Issue」と同じ状態です。この挙動は未確認）。
 - **順に呼ぶこと**：1 つの `Type=oneshot` の service に `ExecStart=` を並べると、前のものが終わってから次が始まります。`OnUnitInactiveSec` は、service が終わってから次の起動までの間隔なので、systemd の仕様上は実行が重ならない想定です（実機では**未確認**）。`run-once` は、最も古い承認の Issue を 1 件だけ処理します。生成する service は、`work-once` が `run-once` → `review-once` を、承認済みの Issue が残る限り最大 3 件まで繰り返します（#535。1 件が `blocked` や終了コード 3 で止まったら、そこで終わり、残りは次の周期に回ります。同じ Issue は、1 回の実行の中で 2 度処理しません）。間隔は既定で 10 分（ホストごとに `--interval` で変えられます）で、利用上限に当たる間は、その間隔で再試行されます。
 - **Issue ごとのロック（#436 段階 2）**：同じホストの `run-once`・`review-once`・`cleanup-once` が、同じ Issue を同時に処理しないよう、Issue ごとに `flock` のロック `<workdir>/locks/<owner>__<repo>/issue-<番号>.lock` を取ります（`kagari-runner` 所有の 0700。`kagari-agent` からは見えません。ファイルは無ければ作ります）。待たずに取り（`LOCK_EX | LOCK_NB`）、取れなければその Issue を飛ばします。`run-once` と `review-once` は、候補を古い順に見て、ロックが取れた最初の 1 件を処理し、`kagari:running` を外すところまで（例外のときも）ロックを持ちます。すべての候補が取れなければ「処理できる Issue なし」で、終了コードは 0 です。`cleanup-once` も Issue ごとにロックを取り、取れない Issue（処理中）は片付けません。取得と解放は、Issue 番号とロックのパスをログに出します。プロセスが異常終了（`kill -9` を含む）すると OS がロックを解放するので、ロックが残って Issue が取れなくなることはありません（`kagari:running` のラベルが残る場合の扱いは変わりません）。ロックはこのホストの中だけの排他で、状態の正本はラベルです。ロックの名前は、`OWNER__REPO`（英数字・`.`・`_`・`-` だけ、先頭は英数字）と Issue 番号だけで、それ以外は拒否します。`ExecStart=` を並べる構成の動きも変わりません。
@@ -443,7 +443,7 @@ WantedBy=timers.target
 - **観測（読み取りだけ）**：実行中の Issue は、`sudo -n -u kagari-agent -H -- sh -c <固定のスクリプト>` で、`kagari-agent` のプロセスの環境の `KAGARI_RUN`（#584）を `/proc` から読みます（引数でマークを渡さず、出力は `pid`・マーク・開始時刻・CPU 時間（`/proc/<pid>/stat` の `utime`+`stime`、jiffies）・I/O の累計（`/proc/<pid>/io` の `rchar`+`wchar`、バイト）の行だけ。読めない CPU 時間・I/O は `0` で、行は落としません。何も止めません）。同じ実行の複数のプロセスは 1 件にまとめ、開始時刻は最も早いものです。マークの乱数の部分（実行の識別子）は返しません。最後に動いた時刻（`last_activity_at`）は、どの段階でも、実行のプロセス全体の CPU 時間の合計・I/O の累計の合計・プロセスの集合（増えた・終わった）のどれかが、前回の観測から変わった観測の時刻です（#621）。実行を初めて観測したときは、その観測の時刻です（開始時刻ではありません。API の再起動の直後に、長い実行を「止まった疑い」にしないため）。この追跡は、実行のマークごとに API のメモリの中だけに持ち、ファイルには書きません（ADR-0007 D2。API を再起動すると、最初からになります）。マークが観測から消えた実行の追跡は捨てます。観測が失敗したときは、追跡を変えません。台帳の audit（`issue-<番号>.audit.jsonl`）は、台帳の許可・拒否の判定が出た操作しか記録しないため、使いません（ファイルの有無・更新時刻は結果に影響しません）。観測は、要求が来たときだけ行う（背景の定期の観測はしない）ので、変化は、その観測の時刻の粒度で記録されます。`suspected_stuck` は、プロセスがあり、最後に動いた時刻が段階ごとのしきい値（`STUCK_AGENT_SECONDS` 20 分、`STUCK_TEST_SECONDS` = `TEST_TIMEOUT` 30 分、`STUCK_REVIEW_SECONDS` 10 分）より古いときに `true` です。「止まっている」と断定するものではありません。プロセスが無ければ `runs` に載りません。スロットの使用数は、`<workdir>/locks/slots/slot-<i>` を非ブロックで `flock` して数え、すぐ解放します（ファイルは作りません）。**スロットの確認の限界（#619）**：`flock` には、ロックを取らずに調べる方法がないため、使用数の確認は、各スロットのロックを一瞬（`LOCK_EX | LOCK_NB` で取って、すぐ解放）取ります。そのため、まれに、ちょうどその瞬間の runner のスロットの取得の試行と重なり、その試行が「空きなし」になることがあります（数マイクロ秒の窓）。重なっても、その周期の `no free slot`（終了コード 0）になり、次の周期に再試行されるだけで、害はありません。観測が失敗したとき（`sudo` の失敗、出力が不正、スロットが読めない）は、`observation.status` が `"error"`、`error_code` が `process_scan_failed`・`invalid_scan_output`・`slots_unreadable` のどれかで、`runs` と `slots.used` は `null` です（空の一覧にして「何も動いていない」とは読ませません）。
 - **観測の使い回しと接続のタイムアウト**（#618）：観測（`sudo` のスクリプトと 2 回の `systemctl show`）は重いため、成功した結果を `STATUS_CACHE_SECONDS`（3 秒）の間、すべてのリクエストで共有します（その間の観測は 1 回だけです。`produced_at` は毎回、応答した時刻です）。観測が失敗した結果は固定せず、次のリクエストですぐに観測し直します。観測の最中に来たリクエストは、その観測の結果（失敗も含む）を待って共有し、`sudo` を同時に何本も起動しません。各接続には、読み取りのタイムアウト `CONNECTION_TIMEOUT_SECONDS`（10 秒）があり、その間に何も届かない接続は閉じます（ほかのリクエストの応答は妨げません）。
 - **書き込みなし**：API のプロセスは、ファイルを書かず、GitHub に何も書かず（`gh` を呼びません）、`kagari-agent` としては観測のスクリプトだけを実行します。状態の正本はラベルのままで、runner に状態ファイルは足していません（ADR-0007 D2）。応答は許可リストで射影し、トークン・コメントの本文・絶対パス・セッションの識別子を含めません。認証はありません（信頼できる LAN が前提。ADR-0014 D3）。書き込み系の API、トークン、TLS はありません（別の Issue）。
-- **未確認**：実機（LAN の別のホストからの `curl`、実行中の Issue がある間の `/v1/status`）での動作は、まだ確かめていません。
+- **確認済み**（2026-12-09、LXC 30003、#566）：実行中の Issue が `/v1/status` に出て、段階が進み、`last_activity_at` が動くこと。止まったプロセスが `suspected_stuck: true` になること。**未確認**：実機での観測の失敗（`observation.status: "error"`。単体テストでは確認済み）。
 
 ## 許可台帳（#430、ADR-0010 D2、段階 1）
 
@@ -610,7 +610,7 @@ oracle は、対象リポジトリが「どの変更でも守ること」を書�
 - **聞くとき**：merge せず、PR に `kagari-mvi: 人間の判断が要る（merge-once）` で始まるコメントを、**head ごとに 1 回**だけ書きます（head、状態の番号、理由、引用した条項があれば条項、判断したのが判断役か runner か）。**状態の番号の決め方**（#702）：判断役は ADR-0016 D4 の 1〜8 で答え（規則に 8 つを番号つきで書いてあり、`asking.md` はプロジェクトが足した状態を知るために読みます）、判断役の `state` が無いか不正なときは、引用した条項が読み込んだ oracle の `.kumiki/oracle/never.md` にある条項なら runner が 1（oracle と衝突する）と記録し、それ以外は「無し」と書きます。同じ head で 2 回目は書かず、判断役も呼びません。head が動けば（`update-once` など）、新しい head でもう一度判断します。判断役の文章（理由・条項）は、1 行のコードとして書くので、メンションや見出しにはなりません。
 - **失敗**：ラベルは変えません。1 つの PR で失敗しても（判断役の起動の失敗、merge の失敗など）、ログ（`merge-once: PR #N failed: ...`）に出して次の PR へ進み、終了コード 1 で終わります。利用上限のときは、そこで止めて終了コード 3 で終わります。
 - **timer**：標準の方式の service は、各リポジトリの `update-once` の後、`orientation-once` の前に `merge-once` を呼びます（`update-once` が PR を最新に追従させた後に判断するためです）。`merge-once` が失敗しても、service の失敗にはせず、ログ（`merge-once failed (exit N, service not failed): OWNER/REPO`）に出すだけで、後ろの処理は止まりません。
-- **未確認**：実機（`claude` の `--tools ""` での起動、`gh pr merge`、check runs の読み取り）での動作は、まだ確かめていません。
+- **確認済み**（2026-12-19、caspar、sandbox、#697）：oracle の条項による自動の merge と記録、`never.md` に当たる PR で merge せずに聞くこと。
 
 ## `cleanup-once` の動作（#432）
 
@@ -625,7 +625,9 @@ oracle は、対象リポジトリが「どの変更でも守ること」を書�
 
 KAGARI が責任を持たないもの（上の「KAGARI が責任を持つこと」）と、MVI でまだ扱っていないものです。
 
-- **同時に処理する Issue は 1 件**：`work-once` は続けて処理しますが、並列ではありません。
+- **並列は既定では 1 件**：同時に動く agent の数は、ホストのスロット（既定 1）で決まります。同じリポジトリの Issue を並列に処理するには、対象一覧の `WORKERS` も 2 以上にします（「timer で動かす」）。
+- **並列の PR の競合**：同じファイル（`CHANGELOG.md` など）を変える PR が並ぶと、1 件を merge した後、残りが競合して `blocked [HUMAN_DECISION]` になることがあります。競合は自動では解消しません（#604）。
+- **oracle による自動の判断は merge だけ**：承認ラベル・close・方針の選択は、runner では自動になりません（#696 の b-4）。非公開の条項（`.kumiki/oracle/privates/`）は runner に届かず、判断に使われません（b-3）。
 - **台帳に一致しない操作**：`Bash` は、禁止コマンド以外は Claude の規則が許可するので、台帳に一致しなくても実行されます。台帳の許可が効くのは、worktree の外の編集など、Claude の規則が許可しない操作です。それらは、一致しなければ拒否されて `blocked` になります。待機と Ask の公開はありません。
 - **Ready のままの PR**：レビューが「Ready にしない」と判定しても、すでに Ready の PR を、runner は Draft に戻さない（Draft に戻さない）。
 - **台帳のシェルの許可**：`bash -c ls` のような完全一致のシェルを呼ぶ許可も登録できます（人間が登録する前提です）。
@@ -633,7 +635,7 @@ KAGARI が責任を持たないもの（上の「KAGARI が責任を持つこと
 - **Claude のログインの期限**（ADR-0009 追補 2026-11-18）：`kagari-agent` の Claude は OAuth（サブスクリプション）でログインしています。`status` は、ログインの期限（`refreshTokenExpiresAt`。アクセストークンの `expiresAt` は自動で更新されるので使いません）の日付を表示します。期限は `sudo -u kagari-agent -H claude auth status` の `loginExpiresAt` で確かめられます（2026-11-18 の時点で 2026-12-09 05:01 UTC）。認証エラーのときは、`blocked` にして再ログインを求め、リトライしません（空の設定ディレクトリによる疑似的な認証エラーで確かめました）。期限が切れた実際の挙動と、再ログインで期限がどう延びるかは、未確認です。timer で無人運転する間は、期限の前に `kagari-agent` で再ログインしてください。再ログインの作業中は、`run-once`・`review-once` を動かさないでください（上の「1 つのホストに 1 つの KAGARI」）。長期トークンへの切り替えは、v0.2.0 では扱いません。
 - **利用上限**：Claude の利用上限（5 時間ごとの上限など）は、User の普段の使い方と同じ枠を共有します。上限に当たったときは、`run-once` と、既定の Claude のレビュアーの `review-once`（`--reviewer tsumgi` は Claude を使わないので対象外）は、`blocked` にせず、Issue を元に戻して、上限が戻る時刻（取れないときは Claude のメッセージ）を Issue にコメントし、終了コード 3 で終わります（#481）。元に戻せたときは、人間がラベルを外す必要はありません。ラベルを外せなかったときは `running` が残り、自動では復旧しません（上の「止まった Issue」）。上限が戻った後の次の実行が、その Issue をもう一度取ります。上限が続く間は、毎回 fetch と作業ディレクトリの作成をやり直します。この動きは、2026-11-18 に実機で記録した上限のエラーの出力の形からテストで確かめたもので、実機の Claude が本当に上限に当たったときの動きは、未確認です。
 - **承認と編集がほぼ同時の場合**：本文の編集と承認が同じ秒に起きた場合は、編集が先とみなして処理を進めます。比べるのは本文だけで、タイトルとコメントの変更は見ません（コメントは Claude に渡しません）。
-- **残ったブランチ**：PR を作る前に失敗した後で再実行すると、remote に `kagari/issue-N` が残っている場合があります。そのときは push が non-fast-forward で拒否され、`blocked` になります。force push はしません。再実行する前に、そのブランチを削除してください。
+- **残ったブランチ**：PR を作る前に失敗すると、remote に `kagari/issue-N` が残ることがあります。中身が runner の commit 1 つだけなら、次の実行が削除して続けます（#551）。それ以外の commit があれば、消さずに `blocked` になります。force push はしません。
 - **target リポジトリの設定**：`--restricted` により、target リポジトリの設定ファイルは読み込みません。`.claude/settings.local.json` を commit しているリポジトリは対象にできません。target リポジトリの `CLAUDE.md` が読み込まれるかどうかは、未確認です。
 - **Bash の広さ**：Bash は原則として許可しているので、拒否リストは回り道で越えられます。たとえば `python3 -c` でネットワークに接続できます。許可の判定（hook）は、環境変数の接頭辞・`env` などのラッパー・`bash -c`・`$(…)` の中を見て拒否します（実機で `curl`・`FOO=1 curl` の拒否を確認、2026-11-24）。残る抜け：`env -S 'curl x'` が通ります。`command -v curl` が拒否されます。Claude は `kagari-agent` の Claude 資格情報（`~/.claude/.credentials.json`）を読めるので、Issue 本文で誘導されると、その資格情報を外部へ送られるおそれがあります。外部の人が作った Issue を承認するときは、本文を確認してください。
 - **読み取り専用のコマンド**：Claude Code は、`uname` のような読み取り専用のコマンドを、許可リストに無くても承認なしで実行します（LXC の #15 で確認）。実行するのは `kagari-agent` なので、GitHub の資格情報には届きません。

@@ -1,6 +1,6 @@
 # ADR-0013: KAGARI v0.3.0 の範囲と、RC から GA までの条件
 
-- **Status:** Proposed（2026-11-26。PR の merge による User の承認で Accepted にする）
+- **Status:** Accepted（2026-11-26、PR #557 の merge による User の承認）。v0.3.0 は 2026-11-28 に GA。D2-7 の 72 時間は、User の判断で約 45 時間に短縮した（v0.3.0 のリリースノート）
 - **Human decision:** 2026-11-26 に User が次の方針を決めた：次のリリースは v0.3.0 とし、v0.3.0-rc.1 から v0.3.0（GA）へ進める。条件は、ADR で、User が承認する。MUSUBI のリリースは、固まるまで保留する。
 - **Issue:** #556（この ADR）、#496（Epic）
 - **Related:** ADR-0001（タグとリリースは User）、ADR-0009 D4（v0.2.0 の条件。変えない）、ADR-0010 D2・D5・D7、ADR-0011、ADR-0012
