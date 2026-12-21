@@ -13,6 +13,6 @@ KUMIKI の判断の正本。KUMIKI ADR-0016 にもとづき、owner と設計セ
 | [auto.md](auto.md) | 自動で進めてよい操作 | 操作を実行する前 |
 | [history.md](history.md) | この oracle の更新の履歴 | oracle を直すとき |
 
-- 詳しい根拠は `docs/adr/`（ADR-0001・0009〜0016）にある。oracle はそれを判断に使う形に要約したもので、食い違えば ADR を正とし、oracle を直す（asking.md の 4）。
+- 詳しい根拠は `docs/adr/`（ADR-0001・0007・0009〜0013・0015・0016）にある。oracle はそれを判断に使う形に要約したもので、食い違えば ADR を正とし、oracle を直す（asking.md の 4）。
 - 非公開の条項は `privates/` の下に、同じ分け方の Markdown で置く（commit しない）。公開の場には条項の番号だけを書く。
 - 根拠は `.kumiki/oracle/criteria.md#C3` の形で引用する。版は `.kumiki/oracle/` を最後に変えた main の commit。読むのは main の版だけ。
