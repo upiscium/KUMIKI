@@ -1,8 +1,8 @@
 # 判断基準
 
 ## merge
-- **C1** 次をすべて満たす PR は、自動で merge してよい：独立レビューがすべての受入条件で PASS（DELEGATION が OUT でない）、runner の試験の再実行が PR の先頭の commit で通る、CI（kumiki-ci）がすべて通る、revert で戻せる、never.md と asking.md に当たらない（ADR-0016 D5）。
-- **C2** 設計セッションが作った PR（ADR・文書・小さな修正）は、別のセッションによる独立レビューがすべて PASS で、C1 の残りの条件を満たせば、自動で merge してよい。ADR の PR は除く（asking.md#A1）。
+- **C1** 次をすべて満たす KAGARI の PR は、自動で merge してよい：独立レビューがすべての受入条件で PASS（DELEGATION は IN。宣言の無い Issue では無し）、runner の試験の再実行が PR の先頭の commit で通る、PR の CI（KUMIKI CI と KAGARI MVI を含む、すべての検査）が通る、revert で戻せる（データの移行・外部への公開・削除など、戻せない効果を含まない）、never.md と asking.md に当たらない（ADR-0016 D5）。
+- **C2** 設計セッションが作った PR（文書・小さな修正）は、別のセッションによる独立レビューがすべての受入条件で PASS、PR の CI がすべて通る、revert で戻せる（C1 と同じ意味）、never.md と asking.md に当たらない、のときに自動で merge してよい。runner を通らないので、runner の試験の再実行は、CI で代える。ADR の PR は除く（asking.md#A1）。
 
 ## close
 - **C3** 実装の Issue は、PR が merge され、受入条件を確かめたことを書いて close してよい（多くは PR の `Closes` で自動に閉じる）。
