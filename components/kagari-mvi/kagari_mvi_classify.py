@@ -32,6 +32,12 @@ STEPS = {
                 "then remove kagari:blocked."),
     "oracle": ("Make `.kumiki/oracle/` on the default branch smaller (a human decides what to cut), "
                "then remove kagari:blocked."),
+    "test-pr": ("See the PR comment; fix the Issue or the code, remove kagari:blocked, then re-add "
+                "kagari:approved (the runner closes the Draft PR and starts over)."),
+    "decide-pr": ("Decide what the agent asked (see the reason), remove kagari:blocked, then re-add "
+                  "kagari:approved (the runner closes the Draft PR and starts over)."),
+    "env-pr": ("Fix the environment, credentials or external service the agent named, remove kagari:blocked, "
+               "then re-add kagari:approved (the runner closes the Draft PR and starts over)."),
     "env": "Fix the environment, credentials or external service the agent named, then remove kagari:blocked.",
 }
 # Blocked messages of the push stage (kagari_mvi_push.py builds them from these).
@@ -70,16 +76,16 @@ def classify(stage: str, error: Optional[BaseException], text: str = "") -> Tupl
             return HUMAN_DECISION, STEPS["push"]
         if message.startswith(PUSH_OPERATIONAL):
             return OPERATIONAL, STEPS["temp"]
-        agent = AGENT.search(message)
+        agent, pr = AGENT.search(message), "-pr" if re.match(r"Draft PR #\d+ was created", message) else ""
         if agent and agent.group(1):
-            return (HUMAN_DECISION, STEPS["decide"]) if agent.group(1).upper() == HUMAN_DECISION \
-                else (OPERATIONAL, STEPS["env"])
+            return (HUMAN_DECISION, STEPS["decide" + pr]) if agent.group(1).upper() == HUMAN_DECISION \
+                else (OPERATIONAL, STEPS["env" + pr])
         if agent:
-            return TECHNICAL, STEPS["test"]
+            return TECHNICAL, STEPS["test" + pr]
         if re.search(r"PR #\d+ for .* already exists", message):
             return HUMAN_DECISION, STEPS["pr"]
         if "Draft PR #" in message and "exit code is" in message:
-            return TECHNICAL, STEPS["test"]
+            return TECHNICAL, STEPS["test-pr"]
         if stage == "start" or any(key in message for key in BEFORE_START):
             return HUMAN_DECISION, FIX
         return UNKNOWN, STEPS["unknown"]
