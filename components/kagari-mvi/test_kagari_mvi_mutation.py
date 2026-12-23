@@ -3,6 +3,7 @@ suite on real files (only sudo and the GitHub API are replaced)."""
 import ast
 import os
 import pathlib
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import kagari_mvi_mutants as mutants  # noqa: E402
 import kagari_mvi_mutation as mutation  # noqa: E402
 from kagari_mvi_testkit import issue  # noqa: E402
 
+ME = pwd.getpwuid(os.getuid()).pw_name  # plays the agent user: a real user, since `find -user` checks the name
 CALC = "def clamp(x, top):\n    if x > top:\n        return top\n    return x\n\n\ndef unused(x):\n    return x + 1\n"
 SUITE = ("import unittest\nfrom calc import clamp\n\n\nclass T(unittest.TestCase):\n    def test_clamp(self):\n"
          "        self.assertEqual((clamp(5, 3), clamp(2, 3)), (3, 2))\n\n\nunittest.main()\n")
@@ -139,7 +141,7 @@ class MutationOnceTest(unittest.TestCase):
         return mvi.subprocess_runner(without_sudo(list(args)), cwd=cwd, input=input, timeout=timeout)
 
     def once(self, pr=None, minutes=5):
-        worker = mvi.Worker("o/r", run=self.run_command, log=self.logs.append)
+        worker = mvi.Worker("o/r", run=self.run_command, log=self.logs.append, agent_user=ME)
         worker.slots_path = os.path.join(self.work, "no-slots-file")
         answers = {"user": {"login": "runner"}, "repos/o/r/pulls?state=open": self.others + [self.pull], "repos/o/r/pulls/90": self.pull,
                    "repos/o/r/issues/7": self.issue}
@@ -169,7 +171,7 @@ class MutationOnceTest(unittest.TestCase):
         self.once()
         for args in self.commands:
             if args[0] != "git":
-                self.assertEqual(args[:6], ["sudo", "-n", "-u", "kagari-agent", "-H", "--"])
+                self.assertEqual(args[:6], ["sudo", "-n", "-u", ME, "-H", "--"])
         self.assertEqual(sum(mutation.WRITE in args for args in self.commands), 6)
         self.assertTrue(all("KAGARI_RUN=o__r:7:mutate:" in " ".join(args) for args in self.started()))
 
