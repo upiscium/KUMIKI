@@ -3,7 +3,8 @@
 Only in a repository with an oracle (`.kumiki/oracle/` on the default branch, kagari_mvi_oracle.py).
 A PR is judged only when all of ADR-0016 D5 can hold: the latest review of the PR's present head is all
 PASS, the runner's test result is of that head and passed, every check run and status of the head
-succeeded (a head without any is asked about, #700), and no protected file is changed. Then one `claude -p` session without any tool (D6) answers
+succeeded (a head without any is asked about, #700), no protected file is changed, and no existing test is
+deleted or changed (kagari_mvi_ratchet.py, ADR-0018). Then one `claude -p` session without any tool (D6) answers
 one JSON line: merge with the oracle clause that allows it, or ask a human. The runner checks that the
 clause is in the oracle it read (`never.md` / `asking.md` clauses are no basis for a merge), merges with
 `gh pr merge --merge --match-head-commit <head>` and writes one record line on the PR. Otherwise it
@@ -20,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import kagari_mvi_consts as consts
 import kagari_mvi_oracle as oracle_mod
+import kagari_mvi_ratchet as ratchet
 import kagari_mvi_slots as slots
 from kagari_mvi_diff import pr_diff
 from kagari_mvi_exec import CommandError, UsageLimit, new_mark, protected_paths
@@ -278,6 +280,11 @@ class MergeSteps:
             self.comment(pr_number, ask_body(head, PROTECTED_STATE, "保護ファイルを変えている: %s" % ", ".join(protected[:10]),
                                              by_judge=False))
             return self.log("merge-once: PR #%d asks a human: protected files" % pr_number)
+        weaker = ratchet.findings(self.run, clone, pr["base"]["sha"], head)
+        if weaker:  # ADR-0018: a passing test run is no ground when the tests themselves changed; asked without the judge
+            self.comment(pr_number, ask_body(head, NO_BASIS_STATE, ratchet.ask_reason(weaker), by_judge=False)
+                         + ratchet.ask_details(weaker))
+            return self.log("merge-once: PR #%d asks a human: %d existing tests deleted or changed" % (pr_number, len(weaker)))
         decision, clause, reason = self.judge(workdir, clone, number, pr, issue, files, reviews[-1], oracle)
         if decision != "merge":
             self.comment(pr_number, ask_body(head, decision, reason, clause))
