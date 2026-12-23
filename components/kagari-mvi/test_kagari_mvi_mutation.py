@@ -2,6 +2,7 @@
 suite on real files (only sudo and the GitHub API are replaced)."""
 import ast
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,8 @@ SUITE = ("import unittest\nfrom calc import clamp\n\n\nclass T(unittest.TestCase
 
 def after(text, lines=None):
     """[(before, after)] of the mutants of a text."""
-    return [(m.before, m.after) for m in mutants.of_file("a.py", text, lines or set(range(1, 100)))]
+    found = mutants.of_file("a.py", text, lines or set(range(1, 100)))
+    return None if found is None else [(mutants.built(m)[0], m.after) for m in found]
 
 
 class MutantTest(unittest.TestCase):
@@ -39,20 +41,31 @@ class MutantTest(unittest.TestCase):
     def test_what_is_not_mutated(self):
         for text in ("'''Doc.'''\n", "x = 'a' + b\n", "x = a + ['b'] + c\n", "log(a)\n", "self.log(a)\n", "x = f'{a:3}'\n",
                      "def f():\n    return None\n", "def f():\n    return\n", "if __name__ == '__main__':\n    main()\n",
-                     "x: Literal[1]\n", "def f(x: Literal[1]) -> Literal[2]:\n    pass\n", "def broken(:\n", "x = 1\r\n", "\ufeffx = 1\n"):
+                     "logger.exception(a)\n", "x: Literal[1]\n", "def f(x: Literal[1]) -> Literal[2]:\n    pass\n"):
             with self.subTest(text=text):
                 self.assertEqual(after(text), [])
+        for text in ("def broken(:\n", "x = 1\r\n", "\ufeffx = 1\n", "x = %s\n" % "+".join(["a"] * 5000)):  # not read at all
+            self.assertIsNone(after(text), text[:20])
+
+    def test_only_the_main_guard_is_left_out_not_every_if_with_a_name(self):
+        self.assertEqual(after("if type(a).__name__ == 'A':\n    save(a)\nelse:\n    wipe(a)\n"),
+                         [("type(a).__name__ == 'A'", "type(a).__name__ != 'A'"), ("save(a)", "pass"), ("wipe(a)", "pass")])
+
+    def test_a_condition_added_inside_a_long_expression(self):
+        text = "x = (a == 1\n     and b\n     and c > 2)\n"
+        self.assertEqual(after(text, {3}), [("a == 1\n     and b\n     and c > 2", "a == 1 and b and c > 2".replace("and", "or")),
+                                            ("c > 2", "c >= 2"), ("2", "3")])
+        self.assertEqual([m.line for m in mutants.of_file("a.py", text, {3})], [3, 3, 3])
 
     def test_only_the_replaced_code_differs_and_the_file_still_parses(self):
         text = "a = '日本語'; b = (c\n     == d)  # note\nif not (e or f):\n    g = [\n        h > 1,\n    ]\n"
         found = mutants.of_file("a.py", text, {1, 2, 3, 4, 5})
         self.assertEqual(len(found), 5)
         for mutant in found:
-            ast.parse(mutant.text)
-            self.assertIn(mutant.before, text)
-            self.assertEqual(mutant.text, text.replace(mutant.before, "(%s)" % mutant.after, 1))
-            self.assertEqual(mutant.original, text)
-        self.assertIn("# note", found[0].text)
+            before, made = mutants.built(mutant)
+            ast.parse(made)
+            self.assertIn(before, text)
+            self.assertEqual(made, text.replace(before, "(%s)" % mutant.after, 1))
 
     def test_only_the_lines_the_pr_changed(self):
         patch = "--- a/x\n+++ b/x\n@@ -1,0 +2 @@ def f():\n+a\n@@ -9,2 +11,3 @@\n+b\n@@ -20,2 +25,0 @@\n-c\n"
@@ -91,7 +104,7 @@ class MutationOnceTest(unittest.TestCase):
         self.base = self.commit({"README.md": "x\n"})
         self.head = self.commit({"calc.py": CALC, "test_calc.py": SUITE})
         self.git("clone", "-q", origin, self.clone)
-        self.logs, self.posted, self.commands = [], [], []
+        self.logs, self.posted, self.commands, self.kills, self.seen, self.others = [], [], [], [], [], []
         self.issue = issue(7, [mvi.APPROVED, mvi.REVIEWED])
         self.issue["body"] = "### テストコマンド\n```sh\n%s test_calc.py\n```\n" % sys.executable
         self.comments = [self.passed_report(self.head)]
@@ -117,13 +130,18 @@ class MutationOnceTest(unittest.TestCase):
     def run_command(self, args, cwd=None, input=None, timeout=None):
         self.commands.append(list(args))
         if mvi.AgentSteps.kill_agent_processes.__globals__["KILL_SCRIPT"] in args:
+            self.kills.append(list(args[-2:]))
             return ""  # it looks at every process of the machine
+        if any(arg.startswith(mutation.QUIET) for arg in args):  # what this run sees
+            where = args[args.index("sh", args.index("sh") + 1) + 1]
+            self.seen.append({path.name: path.read_text(encoding="utf-8") for path in map(pathlib.Path(where).joinpath, ("calc.py", "more.py"))
+                              if path.exists()})
         return mvi.subprocess_runner(without_sudo(list(args)), cwd=cwd, input=input, timeout=timeout)
 
     def once(self, pr=None, minutes=5):
         worker = mvi.Worker("o/r", run=self.run_command, log=self.logs.append)
         worker.slots_path = os.path.join(self.work, "no-slots-file")
-        answers = {"user": {"login": "runner"}, "repos/o/r/pulls?state=open": [self.pull], "repos/o/r/pulls/90": self.pull,
+        answers = {"user": {"login": "runner"}, "repos/o/r/pulls?state=open": self.others + [self.pull], "repos/o/r/pulls/90": self.pull,
                    "repos/o/r/issues/7": self.issue}
         worker.api = lambda method, path, body=None: answers[path]
         worker.api_pages = lambda path: ([{"user": {"login": "runner"}, "body": b} for b in self.comments]
@@ -132,7 +150,7 @@ class MutationOnceTest(unittest.TestCase):
         return worker.mutation_once(self.work, pr, minutes)
 
     def started(self):
-        return [args for args in self.commands if any(mutation.NO_PYC in arg for arg in args)]
+        return [args for args in self.commands if any(arg.startswith(mutation.QUIET) for arg in args)]
 
     def test_the_report_counts_what_the_tests_notice_and_lists_what_they_do_not(self):
         self.assertEqual(self.once(), 0, self.logs)
@@ -143,7 +161,7 @@ class MutationOnceTest(unittest.TestCase):
                      "- `calc.py:2`：`x > top` → `x >= top`", "- `calc.py:8`：`x + 1` → `x - 1`", "等価な変異"):
             self.assertIn(text, body)
         self.assertNotIn("`return top`", body)  # the tests notice that one
-        self.assertEqual(len(self.started()), 7)  # the unchanged one first, then one per mutant
+        self.assertEqual(len(self.started()), 8)  # the unchanged head, one per mutant, the unchanged head again
         self.assertEqual(os.listdir(os.path.join(self.work, "wt", "o__r")), [])
         self.assertEqual(self.git("worktree", "list", cwd=self.clone).count("\n"), 1)
 
@@ -152,13 +170,76 @@ class MutationOnceTest(unittest.TestCase):
         for args in self.commands:
             if args[0] != "git":
                 self.assertEqual(args[:6], ["sudo", "-n", "-u", "kagari-agent", "-H", "--"])
-        self.assertEqual(sum(mutation.WRITE in args for args in self.commands), 12)  # each mutant, then the original again
+        self.assertEqual(sum(mutation.WRITE in args for args in self.commands), 6)
         self.assertTrue(all("KAGARI_RUN=o__r:7:mutate:" in " ".join(args) for args in self.started()))
+
+    def new_head(self, files):
+        head = self.commit(files)
+        self.pull["head"]["sha"], self.comments = head, [self.passed_report(head)]
+
+    def test_each_run_has_one_mutant_and_what_it_starts_is_stopped(self):
+        more = "def g(x):\n    return x\n"
+        self.new_head({"more.py": more, "test_calc.py": SUITE.replace("import clamp", "import clamp; import more")})
+        self.assertEqual(self.once(), 0, self.logs)
+        self.assertEqual((self.seen[0], self.seen[-1]), ({"calc.py": CALC, "more.py": more},) * 2)
+        for files in self.seen[1:-1]:
+            self.assertEqual((files["calc.py"] != CALC) + (files["more.py"] != more), 1)
+        self.assertEqual(len(self.seen), 9)
+        (mark,) = {kill[1] for kill in self.kills}
+        self.assertEqual((len(self.kills), {kill[0] for kill in self.kills}), (9, {"exact"}))
+        self.assertTrue(all("KAGARI_RUN=" + mark in args for args in self.started()))
+
+    def test_what_a_run_leaves_in_the_checkout_does_not_fail_the_next(self):
+        self.new_head({"test_calc.py": "import os\nfrom calc import clamp\nos.mkdir('out')\n"})  # asserts nothing
+        self.assertEqual(self.once(), 0, self.logs)
+        self.assertIn("気づいた変異: 0 / 6", self.posted[0][1])
+
+    def test_what_a_run_leaves_elsewhere_gives_no_count_at_all(self):
+        left = os.path.join(self.work, "left")
+        self.new_head({"test_calc.py": "import os\nfrom calc import clamp\nif clamp(5, 3) != 3:\n    os.mkdir(%r)\n" % left
+                       + "assert not os.path.exists(%r)\n" % left})
+        self.assertEqual(self.once(), 1)
+        self.assertEqual(self.posted, [])
+        self.assertTrue(any("after the mutants" in line for line in self.logs), self.logs)
+
+    def test_output_that_is_not_utf_8_is_no_problem(self):
+        self.new_head({"test_calc.py": "import sys\nfrom calc import clamp\nsys.stdout.buffer.write(b'\\xff')\nassert clamp(5, 3) == 3\n"})
+        self.assertEqual(self.once(), 0, self.logs)
+        self.assertEqual(len(self.posted), 1)
+
+    def test_files_that_cannot_be_read_are_named_and_the_rest_is_reported(self):
+        for name, data in (("latin.py", b"x = '\xe9'\n"), ("dos.py", b"x = 1\r\n"), ("broken.py", b"def (\n")):
+            with open(os.path.join(self.origin, name), "wb") as handle:
+                handle.write(data)
+        self.new_head({"README.md": "y\n"})
+        self.assertEqual(self.once(), 0, self.logs)
+        self.assertIn("- 読めず、調べていないファイル: `broken.py`、`dos.py`、`latin.py`", self.posted[0][1])
+        self.assertIn("変異の候補は 6 件", self.posted[0][1])
+
+    def test_only_the_changed_lines_of_a_renamed_file(self):
+        self.pull["base"]["sha"] = self.head
+        os.rename(os.path.join(self.origin, "calc.py"), os.path.join(self.origin, "calc2.py"))
+        self.new_head({"calc2.py": CALC.replace("x + 1", "x + 5"), "test_calc.py": SUITE.replace("from calc", "from calc2")})
+        self.assertEqual(self.once(), 0, self.logs)
+        self.assertIn("気づいた変異: 0 / 3（変異の候補は 3 件", self.posted[0][1])
+
+    def test_a_pr_that_fails_does_not_keep_the_next_one_from_its_report(self):
+        self.others = [dict(self.pull, number=80)]
+        real, calls = mvi.Worker.mutants_of, []
+
+        def first_fails(worker, *args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise ValueError("odd PR")
+            return real(worker, *args)
+        with mock.patch.object(mvi.Worker, "mutants_of", first_fails):
+            self.assertEqual(self.once(), 0)
+        self.assertTrue(any("PR #80 failed: odd PR" in line for line in self.logs), self.logs)
+        self.assertEqual([number for number, _ in self.posted], [90])
 
     def test_a_mutant_that_never_ends_counts_as_noticed(self):
         loop = "def f(n):\n    while n > 0:\n        n = n - 1\n    return 0\n"
-        head = self.commit({"calc.py": loop, "test_calc.py": "from calc import f\nassert f(1) == 0\n"})
-        self.pull["head"]["sha"], self.comments = head, [self.passed_report(head)]
+        self.new_head({"calc.py": loop, "test_calc.py": "from calc import f\nassert f(1) == 0\n"})
         with mock.patch.object(mutation, "MIN_TIMEOUT", 1):
             self.assertEqual(self.once(), 0, self.logs)
         self.assertNotIn("`n - 1` → `n + 1`", self.posted[0][1])
@@ -175,17 +256,17 @@ class MutationOnceTest(unittest.TestCase):
         self.issue["body"] = self.issue["body"].replace("test_calc.py", "absent.py")
         self.assertEqual(self.once(), 1)
         self.assertEqual(self.posted, [])
-        self.assertTrue(any("the test fails (exit 2) on the unchanged head" in line for line in self.logs), self.logs)
+        self.assertTrue(any("the test fails on the unchanged head" in line for line in self.logs), self.logs)
         self.assertEqual(os.listdir(os.path.join(self.work, "wt", "o__r")), [])
 
     def test_a_pr_that_is_not_ready_for_it_is_skipped_and_nothing_is_run(self):
-        done = mutation.report(self.head, "t", 1, [], 1.0, "w")
+        done = mutation.report(self.head, "t", 1, [], 1.0, "w", [])
         body = self.issue["body"]
         cases = {"already has a report": dict(comments=[self.passed_report(self.head), done]),
                  "no passing runner test": dict(comments=[self.passed_report(self.head, 1)]),
                  "no passing runner test result": dict(comments=[self.passed_report("0ld")]),
                  "running or blocked": dict(labels=[mvi.RUNNING]), "declares secrets": dict(body=body + "\n### 秘密情報\n- API_TOKEN\n"),
-                 "no test command": dict(body="x"), "no Python code": dict(base=self.head)}
+                 "no test command": dict(body="x"), "no mutant for the Python lines": dict(base=self.head)}
         for reason, case in cases.items():
             with self.subTest(reason=reason):
                 self.logs, self.commands = [], []
