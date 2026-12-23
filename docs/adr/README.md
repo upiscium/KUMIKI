@@ -21,7 +21,7 @@ KUMIKI（組木）/ KAGARI（篝）の合意済み設計判断を記録します
 | [0015 — KUMIKI を KAGARI MVI に一本化し、Templates 系と旧 AgentCore のサポートを終える](0015-end-templates-and-old-agentcore.md) | Accepted (2026-12-10, PR #629) | Template Repository 5 件・`templates/`・旧 AgentCore のサポートを終える。Source Guard の整合検査を先に外して再固定し、そのあとで削除する。`.automation`・`.opencode` は各リポジトリから削除し、過去の GA はサポート終了を明記して残す。 |
 | [0016 — 人間の判断を、対象リポジトリの oracle で前もって与え、判断できることは自動で進める](0016-oracle-driven-decisions.md) | Accepted (2026-12-19, PR #698); 段階 b は Tracking #696; 追補 2026-12-20（非公開の条項は `.kumiki/oracle/privates/`） | 各対象リポジトリの `.kumiki/oracle/`（節ごとのファイルと索引、非公開の条項は `*.local.md`）を人間と設計セッションが対話で作り、条項を引用できる判断（起票・承認・merge・close・方針の選択）は自動で進める。release・deploy は時期の提案まで。人間に聞くのは 8 つの状態のときだけ。ADR-0009 D1-2・ADR-0010 D3・ADR-0012 D5・ADR-0015 D1 の一部を改める。判断の主体は設計セッション（段階 a）から runner（段階 b）へ移す |
 | [0017 — KAGARI v0.4.0 の範囲と、RC から GA までの条件](0017-kagari-v040-scope-and-conditions.md) | Accepted (2026-12-22, PR #708) | v0.3.0 以降に main に入った機能で v0.4.0 を固める。新しい機能は足さず、再承認での自動のやり直しと文書の更新だけを足す。最後の rc を caspar に反映してから 48 時間・5 件・手作業の復旧 0 回で GA。タグとリリースは User |
-| [0018 — merge-once は、既存のテストを消すか変えた PR を、判断せずに人間に聞く](0018-existing-tests-ask-a-human.md) | Proposed (2026-12-23) | ADR-0016 D5 の自動の merge の条件に「既存のテストを消しても変えてもいない」を足す。merge は v0.4.0 の GA の後 |
+| [0018 — merge-once は、承認された Issue に根拠の無い、既存のテストの変更だけを人間に聞く](0018-existing-tests-need-a-basis.md) | Proposed (2026-12-23) | ADR-0016 D5 の自動の merge の条件に「既存のテストの変更には、承認された Issue の文の根拠がある」を足す。merge は v0.4.0 の GA の後 |
 
 **Decision tracking:** [Issue #254](https://github.com/upiscium/KUMIKI/issues/254)。既存の v4 [Issue #189](https://github.com/upiscium/KUMIKI/issues/189)、KUMIKI/KAGARI 改名 [#242](https://github.com/upiscium/KUMIKI/issues/242)、#221 / Draft PR #224、#250 と整合させる。
 

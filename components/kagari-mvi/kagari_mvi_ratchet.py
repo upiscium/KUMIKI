@@ -1,22 +1,33 @@
-"""Existing tests that a PR deletes or changes (ADR-0018): `merge-once` asks a human about them.
+"""Existing tests that a PR deletes or changes (ADR-0018): `merge-once` lets them pass only with a basis in the Issue.
 
 The runner re-runs the Issue's test command, so a PR that deletes or loosens an existing test still passes.
 This module compares the test files of the merge base with those of the PR head, in the runner's clone and
 through git only: nothing of the PR is run or imported. Adding tests is no finding. It does not judge
-whether a change is right; it lists what a human should look at. What it cannot compare is a finding too.
+whether a change is right; kagari_mvi_basis.py looks for the basis. What it cannot compare is a finding too.
 """
 from __future__ import annotations
 
 import ast
+import difflib
 import os
 import re
 import unittest
-from typing import Any, Callable, Dict, List, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from kagari_mvi_exec import SAFE_GIT
 
 Run = Callable[..., str]
 Change = Tuple[str, str, str]  # status letter, path at the merge base, path at the head
+Unit = Tuple[str, str]  # one statement: its code without comments, layout and docstring, and its source as written
+
+
+class Finding(NamedTuple):
+    """One existing test, or part of one, that the PR deletes or changes."""
+    text: str  # for the comment
+    detail: Optional[str]  # what changed, for the session that looks for a basis; None: it cannot be shown
+    added: str = ""  # of something that is gone from a Python file: what was added there, perhaps in its place
+
+
 TEST_DIRS = ("test", "tests", "__tests__", "testdata", "__snapshots__")  # all below is of the tests: data too
 TEST_DIR_NAME = re.compile(r"(?:^|[_.\-])(?:tests?|testing)$", re.I)  # integration_tests/, MyApp.Tests/
 SPEC_DIRS = ("spec", "specs", "e2e")  # code only: a `specs/` directory often holds design documents
@@ -37,6 +48,7 @@ SWITCHED_OFF = re.compile(
 ACTS_ON_ALL = re.compile(r"(?:setUpModule|tearDownModule|load_tests|(?:setup|teardown)_(?:module|function|class|method)"
                          r"|pytest_\w+|pytestmark|collect_ignore(?:_glob)?|__test__)$")
 WHOLE_DIRECTORY = ("conftest.py", "__init__.py")  # a new one of these acts on the tests beside it
+DELETED_LINES = 60  # shown of a deleted file without Python tests, up to 160 characters each
 SHOWN = 20  # findings listed in the comment
 
 
@@ -88,21 +100,27 @@ def autouse(body: Sequence[Any]) -> List[str]:
             and any("arg='autouse'" in ast.dump(decorator) for decorator in node.decorator_list)]
 
 
-def units(body: Sequence[Any], prefix: str = "") -> Dict[str, List[str]]:
-    """{name: [code, ...]} of the statements of a module or class; a name defined twice has two entries."""
-    found: Dict[str, List[str]] = {}
+def written(lines: Sequence[str], node: Any) -> str:
+    """The source of a statement with its decorators; of a class only what stands before its body."""
+    first = min([node.lineno] + [decorator.lineno for decorator in getattr(node, "decorator_list", [])])
+    last = max(node.body[0].lineno - 1, node.lineno) if isinstance(node, ast.ClassDef) else node.end_lineno
+    return "\n".join(lines[first - 1:last])
+
+
+def units(body: Sequence[Any], lines: Sequence[str], prefix: str = "") -> Dict[str, List[Unit]]:
+    """{name: [unit, ...]} of the statements of a module or class; a name defined twice has two entries."""
+    found: Dict[str, List[Unit]] = {}
     for node in body:
+        source = written(lines, node)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             items = [(node.name, without_docstring(node))]
         elif isinstance(node, ast.ClassDef):
             head = ast.dump(ast.ClassDef(name=node.name, bases=node.bases, keywords=node.keywords, body=[],
                                          decorator_list=node.decorator_list))
             items = [(node.name, head)]
-            for name, codes in units(node.body, prefix + node.name + ".").items():
-                found.setdefault(name, []).extend(codes)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):  # one entry per imported name: adding one is no change
-            source = "%s%s" % ("." * node.level, node.module or "") if isinstance(node, ast.ImportFrom) else ""
-            items = [("import " + (a.asname or a.name), "%s:%s" % (source, a.name)) for a in node.names]
+            origin = "%s%s" % ("." * node.level, node.module or "") if isinstance(node, ast.ImportFrom) else ""
+            items = [("import " + (a.asname or a.name), "%s:%s" % (origin, a.name)) for a in node.names]
         elif assigned(node):
             items = [(name, ast.dump(node)) for name in assigned(node)]
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
@@ -110,8 +128,30 @@ def units(body: Sequence[Any], prefix: str = "") -> Dict[str, List[str]]:
         else:
             items = [("%s 行の文" % node.lineno, ast.dump(node))]
         for name, code in items:
-            found.setdefault(prefix + name, []).append(code)
+            if name.startswith("import ") and isinstance(node, (ast.Import, ast.ImportFrom)):
+                origin, _, what = code.rpartition(":")  # only this name, not the whole list it stands in
+                short = "import " + what + ("" if name == "import " + what else " as " + name[len("import "):])
+                source = "from %s %s" % (origin, short) if origin else short
+            found.setdefault(prefix + name, []).append((code, source))
+        if isinstance(node, ast.ClassDef):  # after its first line, so that the methods read as those of this class
+            for name, inner in units(node.body, lines, prefix + node.name + ".").items():
+                found.setdefault(name, []).extend(inner)
     return found
+
+
+def names_from_outside(body: Sequence[Any]) -> set:
+    """Names the module uses but never binds: builtins, and what a star import brings in."""
+    nodes = [node for top in body for node in ast.walk(top)]
+    used = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    return used - {node.id for node in nodes if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+                   } - {node.arg for node in nodes if isinstance(node, ast.arg)}
+
+
+def compared(old: Sequence[Unit], new: Sequence[Unit]) -> str:
+    """The whole of both sides as one diff, without its header."""
+    sides = ["\n".join(source for _, source in side).split("\n") if side else [] for side in (old, new)]
+    diff = list(difflib.unified_diff(*sides, lineterm="", n=len(sides[0]) + len(sides[1])))
+    return "\n".join(diff[3:])  # one hunk: after `---`, `+++` and `@@`
 
 
 def is_test_name(name: str) -> bool:
@@ -119,57 +159,65 @@ def is_test_name(name: str) -> bool:
     return last.startswith("test") or (not name.startswith("import ") and bool(re.match(r"Test|\w*Tests?$", last)))
 
 
-def python_findings(before: str, after: str) -> List[str]:
+def python_findings(before: str, after: str) -> List[Finding]:
     """What is gone, changed, or added on top of the existing tests, between two texts of one Python file."""
     try:
-        trees = [ast.parse(text.lstrip("\ufeff")).body for text in (before, after)]
+        texts = [text.lstrip("\ufeff") for text in (before, after)]
+        trees = [ast.parse(text).body for text in texts]
         fixtures = set(autouse(trees[1])) - set(autouse(trees[0]))
-        old, new = [units(tree) for tree in trees]
+        old, new = [units(tree, text.split("\n")) for tree, text in zip(trees, texts)]
     except (SyntaxError, ValueError, RecursionError):
-        return ["Python として読めず、既存のテストを比べられない"]
+        return [Finding("Python として読めず、既存のテストを比べられない", None)]
     found = []
-    for name, codes in old.items():
+    loose: List[List[Unit]] = [[unit for name, items in side.items() if name.endswith(" 行の文") for unit in items]
+                               for side in (old, new)]
+    fresh = [unit for name, items in new.items() if name not in old and not name.startswith("import ")
+             and not name.endswith(" 行の文") for unit in items]
+    for name, items in old.items():
         kind = "テスト" if is_test_name(name) else "テストの部品"
         if name.endswith(" 行の文"):  # keyed by line number, so compared by its code below
             continue
         if name not in new:
-            found.append("%s `%s` が無くなった" % (kind, name))
-        elif new[name] != codes:
-            found.append("%s `%s` が変わった" % (kind, name))
-    loose = [[code for name, codes in side.items() if name.endswith(" 行の文") for code in codes] for side in (old, new)]
-    if sorted(loose[0]) != sorted(loose[1]):
-        found.append("関数・クラス・代入・import でない文が変わった")
-    known = {name.replace("import ", "") for name in old}
-    for name in new:
+            found.append(Finding("%s `%s` が無くなった" % (kind, name), compared(items, []),
+                                 "" if name.startswith("import ") else compared([], fresh)))
+        elif [code for code, _ in new[name]] != [code for code, _ in items]:
+            found.append(Finding("%s `%s` が変わった" % (kind, name), compared(items, new[name])))
+    if sorted(code for code, _ in loose[0]) != sorted(code for code, _ in loose[1]):
+        found.append(Finding("関数・クラス・代入・import でない文が変わった", compared(*loose)))
+    known = {name.replace("import ", "") for name in old} | names_from_outside(trees[0])
+    for name, items in new.items():
         scope, _, last = name.rpartition(".")
         if name in old or name.endswith(" 行の文") or (scope and scope not in old):
             continue  # not added, or in a class that is new itself
-        if name.replace("import ", "") in known:  # a local `load` over an imported one, or the other way round
-            found.append("既存の名前 `%s` を上書きするものが足された" % name.replace("import ", ""))
+        if last == "import *":  # it can replace any name the tests use
+            found.append(Finding("既存の名前を上書きしうる `%s` が足された" % items[0][1], compared([], items)))
+        elif name.replace("import ", "") in known:  # a local `load` over an imported one, or the other way round
+            found.append(Finding("既存の名前 `%s` を上書きするものが足された" % name.replace("import ", ""),
+                                 compared([], items)))
         elif ACTS_ON_ALL.match(last) or last in fixtures or (scope and hasattr(unittest.IsolatedAsyncioTestCase, last)):
-            found.append("既存のテストにも効く `%s` が足された" % name)
+            found.append(Finding("既存のテストにも効く `%s` が足された" % name, compared([], items)))
     return found
 
 
-def text_findings(patch: str) -> List[str]:
+def text_findings(patch: str) -> List[Finding]:
     """For a code file in another language, from its `git diff -U0`: lines that are gone, or an added line that
     turns a test off."""
     if "\nBinary files " in patch:
-        return ["バイナリとして変わった"]
+        return [Finding("バイナリとして変わった", None)]
     _, hunk, rest = patch.partition("\n@@ ")  # without a hunk, only the mode or the name changed
     lines = (hunk + rest).split("\n")
     gone, added = ([line[1:] for line in lines if line.startswith(sign)] for sign in "-+")
     if any(line.startswith("\\ No newline") for line in lines) and gone and gone[-1] in added:
         gone.pop()  # the last line only got its line break
     if gone:
-        return ["既存の行が %d 行、消えたか変わった" % len(gone)]
+        return [Finding("既存の行が %d 行、消えたか変わった" % len(gone), "@@ " + rest)]
     off = next((line for line in added if SWITCHED_OFF.search(line)), None)
-    return ["テストを止める行が足された（%s）" % span(off)] if off else []
+    return [Finding("テストを止める行が足された（%s）" % span(off), "@@ " + rest)] if off else []
 
 
-def changes(listed: str) -> List[Change]:
+def changes(names: str) -> List[Change]:
     """`git diff --name-status -z -M`: a rename or copy has two paths, everything else one."""
-    fields = listed.split("\0")
+    fields = names.split("\0")
     found: List[Change] = []
     while len(fields) > 1:
         two = fields[0][:1] in ("R", "C")
@@ -178,28 +226,50 @@ def changes(listed: str) -> List[Change]:
     return found
 
 
-def file_findings(run: Run, git: List[str], base: str, head: str, change: Change) -> List[str]:
-    """Raises UnicodeDecodeError when a compared file is not UTF-8."""
+def deleted(text: str) -> str:
+    """What was in a deleted file: the names of its Python tests, else its lines."""
+    try:
+        names = [name for name in units(ast.parse(text).body, text.split("\n")) if is_test_name(name)]
+    except (SyntaxError, ValueError, RecursionError):
+        names = []
+    lines = text.rstrip("\n").split("\n")
+    rest = "\n（ほか %d 行）" % (len(lines) - DELETED_LINES) if len(lines) > DELETED_LINES else ""
+    return ("その中のテスト: %s" % ", ".join(names) if names else
+            "中身:\n%s%s" % ("\n".join(line[:160] for line in lines[:DELETED_LINES]), rest))
+
+
+def file_findings(run: Run, git: List[str], base: str, head: str, change: Change) -> List[Finding]:
     status, old, new = change
+
+    def text(commit: str, path: str) -> str:
+        return run(git + ["show", "%s:%s" % (commit, path)])
     if status in ("A", "C"):
-        return python_findings("", run(git + ["show", "%s:%s" % (head, new)])) if (
-            new.rsplit("/", 1)[-1] in WHOLE_DIRECTORY) else []
+        return python_findings("", text(head, new)) if new.rsplit("/", 1)[-1] in WHOLE_DIRECTORY else []
     if status == "D":
-        return ["ファイルごと削除された"]
+        try:
+            return [Finding("ファイルごと削除された", deleted(text(base, old)))]
+        except UnicodeDecodeError:
+            return [Finding("ファイルごと削除された", None)]
     if status == "T":
-        return ["ファイルの種類が変わった"]
-    found = [] if old == new else ["%s に名前が変わった" % span(new)] if is_test_file(new) else [
-        "%s に名前が変わり、テストのファイルでなくなった" % span(new)]
-    if old.lower().endswith(".py") and new.lower().endswith(".py"):
-        return found + python_findings(*(run(git + ["show", "%s:%s" % side]) for side in ((base, old), (head, new))))
-    if not is_code(old):  # data, a snapshot, a configuration: an added line changes what is expected too
-        return found + ["テストのデータか設定が変わった"] if old == new else found
-    return found + text_findings(run(git + ["diff", "--no-ext-diff", "--no-textconv", "-M", "-U0", "%s..%s" % (base, head),
-                                            "--"] + sorted({old, new})))
+        return [Finding("ファイルの種類が変わった", None)]
+    try:
+        found = [] if old == new else [Finding("%s に名前が変わった" % span(new), "")] if is_test_file(new) else [
+            Finding("%s に名前が変わり、テストのファイルでなくなった" % span(new), "")]
+        if old.lower().endswith(".py") and new.lower().endswith(".py"):
+            return found + python_findings(text(base, old), text(head, new))
+        patch = run(git + ["diff", "--no-ext-diff", "--no-textconv", "-M", "-U0", "%s..%s" % (base, head), "--"]
+                    + sorted({old, new}))
+        if not is_code(old):  # data, a snapshot, a configuration: an added line changes what is expected too
+            hunks = None if "\nBinary files " in patch else patch.partition("\n@@ ")[2] or patch
+            whole = old != new and "\n@@ " not in patch and hunks is not None  # moved as it was
+            return found if whole else found + [Finding("テストのデータか設定が変わった", hunks)]
+        return found + text_findings(patch)
+    except UnicodeDecodeError:
+        return [Finding("UTF-8 で読めず、比べられない", None)]
 
 
-def findings(run: Run, clone: str, base: str, head: str) -> List[str]:
-    """One line per existing test (or part of one) that `head` deletes or changes, compared with the merge base.
+def findings(run: Run, clone: str, base: str, head: str) -> List[Finding]:
+    """One entry per existing test (or part of one) that `head` deletes or changes, compared with the merge base.
 
     `base` and `head` must be in the clone already (pr_diff fetches them the same way). Raises CommandError
     when git fails, so a PR that could not be compared is never treated as one without findings."""
@@ -207,23 +277,12 @@ def findings(run: Run, clone: str, base: str, head: str) -> List[str]:
     for sha in (base, head):
         run(git + ["fetch", "--no-tags", "origin", sha])
     start = run(git + ["merge-base", base, head]).strip()
-    listed = run(git + ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "%s..%s" % (start, head)])
-    found = []
-    for change in changes(listed):
-        if is_test_file(change[1]):
-            try:
-                what = file_findings(run, git, start, head, change)
-            except UnicodeDecodeError:
-                what = ["UTF-8 で読めず、比べられない"]
-            found += ["%s：%s" % (span(change[1]), text) for text in what]
-    return found
+    names = run(git + ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "%s..%s" % (start, head)])
+    return [item._replace(text="%s：%s" % (span(change[1]), item.text)) for change in changes(names)
+            if is_test_file(change[1]) for item in file_findings(run, git, start, head, change)]
 
 
-def ask_reason(found: Sequence[str]) -> str:
-    return "既存のテストを消したか変えている（%d 件）。テストが通っても、前と同じことを保証しているとは限らない" % len(found)
-
-
-def ask_details(found: Sequence[str]) -> str:
-    """The list for the comment, after the fixed lines of ask_body."""
-    more = ["- ほか %d 件" % (len(found) - SHOWN)] if len(found) > SHOWN else []
-    return "\n\n消したか変えた既存のテスト：\n" + "\n".join(["- " + line for line in found[:SHOWN]] + more)
+def listed(title: str, lines: Sequence[str]) -> str:
+    """A list to put after the fixed lines of a comment; the first SHOWN lines and the number of the rest."""
+    more = ["- ほか %d 件" % (len(lines) - SHOWN)] if len(lines) > SHOWN else []
+    return "\n\n%s：\n%s" % (title, "\n".join(["- " + line for line in lines[:SHOWN]] + more))
