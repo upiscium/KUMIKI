@@ -43,9 +43,11 @@ def git(cwd, *args):
 class PathTest(unittest.TestCase):
     def test_test_files_are_told_by_their_path(self):
         for path in ("tests/unit/data.json", "test/a.cpp", "src/__tests__/x.ts", "pkg/test_a.py", "a_test.go", "a.test.ts",
-                     "a.spec.js", "src/FooTest.java", "conftest.py", "kagari_mvi_testkit.py", "spec/a_helper.rb", "Tests/A.swift"):
+                     "a.spec.js", "src/FooTest.java", "conftest.py", "kagari_mvi_testkit.py", "spec/a_helper.rb", "Tests/A.swift",
+                     "pkg/testdata/golden.json", "src/__snapshots__/App.snap", "integration_tests/calc.py", "MyApp.Tests/Calc.cs"):
             self.assertTrue(ratchet.is_test_file(path), path)
-        for path in ("src/latest.py", "src/contest.py", "docs/test-plan.md", "docs/specs/api.md", "tests/README.md",
+        for path in ("src/latest.py", "src/contest.py", "docs/test-plan.md", "docs/specs/api.md", "docs/specs/api.json",
+                     "tests/README.md", "docs/testing/plan.md",
                      "src/attestation.rs", "inspect.py", "README.md"):
             self.assertFalse(ratchet.is_test_file(path), path)
 
@@ -87,8 +89,63 @@ class PythonTest(unittest.TestCase):
         self.assertEqual(self.found("LIMIT = 3\n", "LIMIT = 3\nraise unittest.SkipTest('x')\n"),
                          ["関数・クラス・代入・import でない文が変わった"])
 
+    def test_each_name_that_acts_on_the_existing_tests(self):
+        for name in ("setUpModule", "tearDownModule", "load_tests", "setup_module", "teardown_function", "pytest_collection_modifyitems",
+                     "collect_ignore", "collect_ignore_glob", "__test__"):
+            with self.subTest(name=name):
+                self.assertEqual(ratchet.python_findings(PY, PY.replace("LIMIT = 3\n", "LIMIT = 3\n%s = None\n" % name)),
+                                 ["既存のテストにも効く `%s` が足された" % name])
+        for name in ("asyncSetUp", "setUpClass", "assertEqual", "run"):
+            with self.subTest(method=name):
+                self.assertEqual(self.found("    def test_sub", "    async def %s(self):\n        pass\n\n    def test_sub" % name),
+                                 ["既存のテストにも効く `CalcTest.%s` が足された" % name])
+        fixture = "@pytest.fixture(autouse=True)\ndef no_net(monkeypatch):\n    pass\n"
+        self.assertEqual(ratchet.python_findings(PY, PY + fixture), ["既存のテストにも効く `no_net` が足された"])
+        self.assertEqual(ratchet.python_findings(PY, PY + fixture.replace("(autouse=True)", "")), [])
+
+    def test_a_new_definition_over_a_name_the_tests_use_is_found(self):
+        over = ["既存の名前 `load` を上書きするものが足された"]
+        self.assertEqual(ratchet.python_findings(PY, PY + "\ndef load():\n    return 3\n"), over)
+        self.assertEqual(self.found("LIMIT = 3\n", "LIMIT = 3\nload = lambda: 3\n"), over)
+        local = PY.replace("from real import load", "def load():\n    return 1")
+        self.assertEqual(ratchet.python_findings(local, "from fake import load\n" + local), over)
+
+    def test_new_helpers_and_names_of_any_form_are_no_change(self):
+        for new in ("def setup_repo():\n    pass\n", "CASES: list = [1]\n", "A, B = 1, 2\n", "async def helper():\n    pass\n"):
+            with self.subTest(new=new):
+                self.assertEqual(ratchet.python_findings(PY, PY.replace("LIMIT = 3\n", "LIMIT = 3\n" + new)), [])
+        self.assertEqual(ratchet.python_findings("\ufeff" + PY, "\ufeff" + PY + "\nX = 1\n"), [])
+        self.assertEqual(ratchet.python_findings("A, B = 1, 2\nasync def f():\n    pass\n", "A, B = 1, 3\nasync def f():\n    return\n"),
+                         ["テストの部品 `A` が変わった", "テストの部品 `B` が変わった", "テストの部品 `f` が変わった"])
+
     def test_a_file_that_does_not_parse_is_found_not_ignored(self):
         self.assertEqual(ratchet.python_findings("print 'python 2'\n", PY), ["Python として読めず、既存のテストを比べられない"])
+
+
+class OtherLanguageTest(unittest.TestCase):
+    PATCH = "diff --git a/t b/t\n--- a/t\n+++ b/t\n@@ -1,0 +2 @@ int main() {\n%s\n"
+
+    def test_an_added_line_that_switches_a_test_off(self):
+        for line in ("it.skip('a', f)", "test.only('a', f)", "describe.skipIf(ci)('a', f)", "test.concurrent.skip('a')", "xit('a', f)",
+                     "fdescribe('a', f)", "    this.skip();", "TEST(Calc, DISABLED_Add) {", "GTEST_SKIP();", "#if 0", "#[ignore]",
+                     "t.Skip()", "\tt.Skipf(\"x\")", "//go:build ignore", "@Disabled", "@Ignore(\"x\")", "[Ignore]", "[Skip(\"x\")]",
+                     "throw XCTSkip()", "    SKIP(\"x\")", "  skip 'flaky'"):
+            with self.subTest(line=line):
+                self.assertEqual(ratchet.text_findings(self.PATCH % ("+" + line)),
+                                 ["テストを止める行が足された（%s）" % ratchet.span(line)])
+
+    def test_other_added_lines_are_no_change(self):
+        for line in ("it('skips blanks', f)", "exit(1)", "fit_model(x)", "#if 01", "arr[Skipped]", "skipped = 1", "submit('a')"):
+            with self.subTest(line=line):
+                self.assertEqual(ratchet.text_findings(self.PATCH % ("+" + line)), [])
+
+    def test_a_line_break_at_the_end_is_no_change_of_the_last_line(self):
+        ended = "-}\n\\ No newline at end of file\n+}\n+TEST(A, B) {}"
+        self.assertEqual(ratchet.text_findings(self.PATCH % ended), [])
+        self.assertEqual(ratchet.text_findings(self.PATCH % ended.replace("+}\n", "+;\n")), ["既存の行が 1 行、消えたか変わった"])
+
+    def test_text_of_the_pr_stays_in_one_code_span(self):
+        self.assertEqual(ratchet.span(" @Disabled `x`\n# y"), "`@Disabled 'x' # y`")
 
 
 class RepositoryTest(unittest.TestCase):
@@ -136,7 +193,7 @@ class RepositoryTest(unittest.TestCase):
 
     def test_a_test_switched_off_by_an_added_line_in_another_language(self):
         (line,) = self.found({"tests/calc_test.cpp": "TEST(Calc, Add) {\n  GTEST_SKIP();\n}\n"})
-        self.assertEqual(line, "`tests/calc_test.cpp`：テストを止める行が足された（GTEST_SKIP();）")
+        self.assertEqual(line, "`tests/calc_test.cpp`：テストを止める行が足された（`GTEST_SKIP();`）")
 
     def test_a_rename_is_found_and_says_when_it_is_no_test_file_any_more(self):
         old = self.BEFORE["tests/old_test.py"]
@@ -145,6 +202,33 @@ class RepositoryTest(unittest.TestCase):
         git(self.origin, "reset", "-q", "--hard", self.base)
         self.assertEqual(self.found({"tests/old_test.py": None, "tests/new_test.py": old}),
                          ["`tests/old_test.py`：`tests/new_test.py` に名前が変わった"])
+
+    def test_a_renamed_file_is_still_compared(self):
+        self.assertEqual(self.found({"tests/test_calc.py": None, "tests/test_calc2.py": PY.replace(", 3)", ", 4)")}),
+                         ["`tests/test_calc.py`：`tests/test_calc2.py` に名前が変わった", "`tests/test_calc.py`：テスト `CalcTest.test_add` が変わった"])
+
+    def test_a_new_conftest_acts_on_the_tests_beside_it_and_a_plain_one_does_not(self):
+        self.assertEqual(self.found({"tests/conftest.py": "import pytest\nCASES = [1]\n"}), [])
+        self.assertEqual(self.found({"tests/sub/conftest.py": "collect_ignore = ['test_a.py']\n"}),
+                         ["`tests/sub/conftest.py`：既存のテストにも効く `collect_ignore` が足された"])
+
+    def test_a_new_test_in_the_build_file_is_no_change(self):
+        base = self.commit({"tests/CMakeLists.txt": "add_test(a a)\n"})
+        self.assertEqual(self.found({"tests/CMakeLists.txt": "add_test(a a)\nadd_test(b b)\n"}, base), [])
+        (line,) = self.found({"tests/CMakeLists.txt": "add_test(b b)\n"}, base)
+        self.assertIn("既存の行が 1 行、消えたか変わった", line)
+
+    def test_a_path_that_looks_like_a_pattern_is_compared_as_itself(self):
+        base = self.commit({"p/[Slug].test.ts": "expect(1)\n", "p/S.test.ts": "expect(1)\n"})
+        self.assertEqual(self.found({"p/[Slug].test.ts": "expect(2)\n", "p/S.test.ts": "expect(1)\nexpect(3)\n"}, base),
+                         ["`p/[Slug].test.ts`：既存の行が 1 行、消えたか変わった"])
+
+    def test_a_test_file_replaced_by_a_link_and_a_binary_one_are_found(self):
+        os.remove(os.path.join(self.origin, "tests/calc_test.cpp"))
+        os.symlink("../src/calc.py", os.path.join(self.origin, "tests/calc_test.cpp"))
+        self.assertEqual(self.found({}), ["`tests/calc_test.cpp`：ファイルの種類が変わった"])
+        git(self.origin, "reset", "-q", "--hard", self.base)
+        self.assertEqual(self.found({"tests/calc_test.cpp": b"\0\1"}), ["`tests/calc_test.cpp`：バイナリとして変わった"])
 
     def test_a_file_that_is_not_utf_8_is_a_finding(self):
         self.assertEqual(self.found({"tests/test_calc.py": b"x = '\xff'\n"}), ["`tests/test_calc.py`：UTF-8 で読めず、比べられない"])

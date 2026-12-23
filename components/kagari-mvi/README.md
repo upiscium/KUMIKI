@@ -613,10 +613,10 @@ oracle は、対象リポジトリが「どの変更でも守ること」を書�
   - 既存のテストを消しても変えてもいない（下の「既存のテストの確かめ」）。消したか変えていれば、判断役を呼ばずに「聞く」コメントを書きます（状態は ADR-0016 D4 の 6）。
   - 上のどれかが欠ける PR では、判断役を呼ばず、merge もせず、理由をログ（`merge-once: PR #N not judged: ...`）に出すだけです（保護ファイルのとき、CI が 1 つも無いとき、既存のテストを消したか変えたときだけ、コメントを書きます）。
 - **既存のテストの確かめ**（ADR-0018、`kagari_mvi_ratchet.py`）：runner が実行し直すのは Issue のテストコマンドだけなので、agent が既存のテストを消すか緩めても、テストは通ります。そこで、PR の base と head の merge base と、head の、テストのファイルを、runner の clone で git だけを使って比べます（PR のコードは実行も import もしません）。見つけたものは、ファイルとテストの名前で「聞く」コメントに 20 件まで並べ、残りは件数を書きます。変更が正しいかどうかは判定しません。
-  - **テストのファイル**は、パスで見分けます：`test`・`tests`・`__tests__` の下すべて（`README` は除く）、`spec`・`specs`・`e2e` の下のコード、名前に `test`・`tests`・`spec`・`testkit`・`conftest` などの語があるもの（`test_a.py`・`a_test.go`・`a.spec.ts`・`FooTest.java`）。
-  - **Python** は構文木で比べます。base にあったテスト・クラス・補助の関数・`setUp`・定数・import が、無くなったか変わったら見つけます。`setUp`・`pytestmark` のように、足すだけで既存のテストに効くものも見つけます。コメント、docstring、書式の変更は数えません。
-  - **ほかの言語のコード**は、既存の行が消えたか変わったとき、または `GTEST_SKIP`・`it.skip`・`#[ignore]` のようにテストを止める行が足されたときに見つけます。`tests/` の下のデータと設定は、どの変更も見つけます。ファイルの削除と名前の変更は、どの言語でも見つけます。
-  - **テストを足すだけの PR** は、今までどおり判断役に進みます。比べられなかったとき（構文エラー、UTF-8 でない）は、見つけたものとして聞きます。git の失敗は、下の「失敗」と同じで、merge しません。
+  - **テストのファイル**は、パスで見分けます：`test`・`tests`・`__tests__`・`testdata`・`__snapshots__` の下すべて（`README` は除く）、`integration_tests`・`testing` のような名前のディレクトリの下（文書は除く）、`spec`・`specs`・`e2e` の下のコード、名前に `test`・`tests`・`spec`・`testkit`・`conftest` などの語があるもの（`test_a.py`・`a_test.go`・`a.spec.ts`・`FooTest.java`）。
+  - **Python** は構文木で比べます。base にあったテスト・クラス・補助の関数・`setUp`・定数・import が、無くなったか変わったら見つけます。`setUp`・`pytestmark`・`autouse` の fixture・既存の名前の上書きのように、足すだけで既存のテストに効くものも見つけます（新しい `conftest.py`・`__init__.py` の中も見ます）。コメント、docstring、書式の変更は数えません。
+  - **ほかの言語のコード**は、既存の行が消えたか変わったとき、または `GTEST_SKIP`・`it.skip`・`#[ignore]` のようにテストを止める決まった書き方の行が足されたときに見つけます。`tests/` の下のデータと設定は、どの変更も見つけます（`CMakeLists.txt`・`Makefile` などは、コードと同じに扱います）。ファイルの削除と名前の変更は、どの言語でも見つけます。
+  - **テストを足すだけの PR** は、今までどおり判断役に進みます。ただし、足すために既存の行を書き換えると（TypeScript の `import { a }` を `import { a, b }` にするなど）、Python の import を除いて、聞く側になります。比べられなかったとき（構文エラー、UTF-8 でない）は、見つけたものとして聞きます。git の失敗は、下の「失敗」と同じで、merge しません。
 - **判断役**：条件を満たす PR ごとに、`claude -p` を 1 回、agent 用のユーザーで起動します（**tools 無し**：`--tools ""`、`permissions.allow` は空。ファイルの編集も、Bash も、Web も、ファイルの読み取りも使えません。ADR-0016 D6）。Issue のロックとスロットを取ってから起動します。入力は、oracle の全ファイル（`never.md`・`asking.md` を含む）、Issue 本文、PR の差分の要約（変更したファイルの一覧と行数、差分の本体は 100,000 文字まで）、最新のレビューの結果です。出力は 1 行の JSON です：`{"decision": "merge" | "ask", "clause": "<.kumiki/oracle/... #ID>", "state": <ADR-0016 D4 の番号, ask のとき>, "reason": "<1 文>"}`。
 - **runner の確かめ**：`merge` のとき、runner は、`clause`（`<リポジトリの根からのパス> #<ID>`）のファイルが、読み込んだ oracle にあり、その中に `**<ID>**` の形の条項があることを確かめます。`never.md`・`asking.md` の条項は、merge の根拠として受け付けません。確かめられなければ、merge せずに「聞く」にします（理由は「根拠の条項を確かめられない」）。判断役の出力が 1 行の JSON として読めないとき、判断役のセッションがエラーで終わったときも「聞く」にします。
 - **merge と記録**：`gh pr merge <PR> --repo OWNER/REPO --merge --match-head-commit <head>` で merge します（判断した head から動いていれば、GitHub が断ります）。merge commit を作るので、revert で戻せます。merge したら、PR に 1 行の記録を書きます：`kagari-mvi: merged by oracle — <clause>（oracle <版の先頭 8 桁>）。戻すには revert <merge commit>。` ブランチと作業ディレクトリは、今までどおり `cleanup-once` が消します。
@@ -641,7 +641,7 @@ KAGARI が責任を持たないもの（上の「KAGARI が責任を持つこと
 - **並列は既定では 1 件**：同時に動く agent の数は、ホストのスロット（既定 1）で決まります。同じリポジトリの Issue を並列に処理するには、対象一覧の `WORKERS` も 2 以上にします（「timer で動かす」）。
 - **並列の PR の競合**：同じファイル（`CHANGELOG.md` など）を変える PR が並ぶと、1 件を merge した後、残りが競合して `blocked [HUMAN_DECISION]` になることがあります。PR を作ったときに、変更ファイルの重なりを知らせますが（#682）、競合は自動では解消しません（#604）。
 - **oracle による自動の判断は merge だけ**：承認ラベル・close・方針の選択は、runner では自動になりません（#696 の b-4）。非公開の条項（`.kumiki/oracle/privates/`）は runner に届かず、判断に使われません（b-3）。
-- **既存のテストの確かめで見つけられないもの**（ADR-0018）：パスでテストと分からないファイル（Rust の `src/` の中の `#[cfg(test)]` など）、テストを集める設定（`pytest.ini`・`CMakeLists.txt`・`package.json` など）の変更でテストが実行されなくなること、Issue のテストコマンド自体が既存のテストを実行しないこと。oracle の無いリポジトリでは `merge-once` が何もしないので、この確かめも動きません。
+- **既存のテストの確かめで見つけられないもの**（ADR-0018）：パスでテストと分からないファイル（Rust の `src/` の中の `#[cfg(test)]` など）、Python 以外の言語で、既存のテストの中に行を足すだけの変更（先頭の `return;`、コメントで囲む、モックを足すなど。決まった書き方の skip だけを見つけます）、テストを集める設定（`pytest.ini`・`CMakeLists.txt`・`package.json` など）の変更でテストが実行されなくなること、Issue のテストコマンド自体が既存のテストを実行しないこと。oracle の無いリポジトリでは `merge-once` が何もしないので、この確かめも動きません。
 - **台帳に一致しない操作**：`Bash` は、禁止コマンド以外は Claude の規則が許可するので、台帳に一致しなくても実行されます。台帳の許可が効くのは、worktree の外の編集など、Claude の規則が許可しない操作です。それらは、一致しなければ拒否されて `blocked` になります。待機と Ask の公開はありません。
 - **Ready のままの PR**：レビューが「Ready にしない」と判定しても、すでに Ready の PR を、runner は Draft に戻さない（Draft に戻さない）。
 - **台帳のシェルの許可**：`bash -c ls` のような完全一致のシェルを呼ぶ許可も登録できます（人間が登録する前提です）。
