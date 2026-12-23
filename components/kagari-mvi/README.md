@@ -2,7 +2,7 @@
 
 ADR-0007 の MVI 経路で動く worker です。承認された Issue を 1 件取り、Claude Code に実装させます。その後、テストを実行し直し、Draft PR を作ります（`run-once`）。Draft PR ができた Issue は、別の Claude セッションが受入条件ごとにレビューします（`review-once`）。
 
-- **構成**：1 ファイルあたり、本体は 500 行以内、テスト（`test_*.py`）は 800 行以内に保ちます。`just mvi::test` の `LineLimitTest` がこの上限を確かめます。超える場合は責任の単位でファイルを分け、理由を PR に書きます（ADR-0010 追補 2026-11-16。それまでの、本体 2 ファイルの合計に対する上限から変更）。本体は責任の単位で分けています（#490。動作は変えていません）：`kagari_mvi.py` が `Worker`（GitHub の呼び出し）と CLI、`kagari_mvi_state.py` がラベル・承認・Ready の判定、`kagari_mvi_issue.py` が Issue 本文の読み取り、`kagari_mvi_exec.py` が Claude・テスト・commit の処理、`kagari_mvi_parse.py` が Claude とレビュアーの出力の読み取り、`kagari_mvi_report.py` がコメントの文面、`kagari_mvi_cleanup.py` が merge 後の片付け（`cleanup-once`）、`kagari_mvi_update_pr.py` が base が進んだ PR の更新（`update-once`、#604）、`kagari_mvi_merge.py` が oracle にもとづく merge の判断（`merge-once`、#697）、`kagari_mvi_host.py` がホストの導入・状態・削除（ADR-0012）、`kagari_mvi_limit.py` が利用上限、`kagari_mvi_tsumgi.py` が TSUMGI の呼び出しを受け持ちます。import の向きは上から下だけです：`kagari_mvi.py` が `exec`・`state`・`issue`・`parse`・`report`・`cleanup`・`limit`・`host` を使い、`kagari_mvi_exec.py` が `issue`・`parse`・`report` を、`kagari_mvi_host.py` が `exec` を、`cleanup` と `limit` が `exec` を、`report` が `parse` を使います。`state`・`issue`・`parse` は何も import しません。`kagari_mvi.py` と `kagari_mvi_exec.py` は、移した名前を再公開するので、元のモジュールからも import できます。テストは、`test_kagari_mvi.py`（Issue の選択・承認・本文と申告の読み取り・TSUMGI・行数の上限）、`test_kagari_mvi_run.py`（`run-once`）、`test_kagari_mvi_review.py`（`review-once`）、`test_kagari_mvi_cleanup.py`（Ready 化と `cleanup-once`）、`test_kagari_mvi_update_pr.py`（`update-once`）に分け、共通の偽の runner と Issue の見本は `kagari_mvi_testkit.py` に置きます。`just mvi::test` と `python3 components/kagari-mvi/test_kagari_mvi.py` は、どちらもすべてのテストのファイルを実行します。使うのは、Python の標準ライブラリと、subprocess から呼ぶ `gh api`（REST）・`git`・`sudo`・`claude` だけです。GraphQL は、Issue 本文を最後に編集した時刻を取る所（User 判断 2026-11-14）と、PR を Draft から Ready にする所（#432）の 2 か所だけで使います。どちらも REST に同じ機能が無いためです。
+- **構成**：1 ファイルあたり、本体は 500 行以内、テスト（`test_*.py`）は 800 行以内に保ちます。`just mvi::test` の `LineLimitTest` がこの上限を確かめます。超える場合は責任の単位でファイルを分け、理由を PR に書きます（ADR-0010 追補 2026-11-16。それまでの、本体 2 ファイルの合計に対する上限から変更）。本体は責任の単位で分けています（#490。動作は変えていません）：`kagari_mvi.py` が `Worker`（GitHub の呼び出し）と CLI、`kagari_mvi_state.py` がラベル・承認・Ready の判定、`kagari_mvi_issue.py` が Issue 本文の読み取り、`kagari_mvi_exec.py` が Claude・テスト・commit の処理、`kagari_mvi_parse.py` が Claude とレビュアーの出力の読み取り、`kagari_mvi_report.py` がコメントの文面、`kagari_mvi_cleanup.py` が merge 後の片付け（`cleanup-once`）、`kagari_mvi_update_pr.py` が base が進んだ PR の更新（`update-once`、#604）、`kagari_mvi_merge.py` が oracle にもとづく merge の判断（`merge-once`、#697）、`kagari_mvi_mutation.py` と `kagari_mvi_mutants.py` がミューテーションテストの報告（`mutation-once`、ADR-0019）、`kagari_mvi_host.py` がホストの導入・状態・削除（ADR-0012）、`kagari_mvi_limit.py` が利用上限、`kagari_mvi_tsumgi.py` が TSUMGI の呼び出しを受け持ちます。import の向きは上から下だけです：`kagari_mvi.py` が `exec`・`state`・`issue`・`parse`・`report`・`cleanup`・`limit`・`host` を使い、`kagari_mvi_exec.py` が `issue`・`parse`・`report` を、`kagari_mvi_host.py` が `exec` を、`cleanup` と `limit` が `exec` を、`report` が `parse` を使います。`state`・`issue`・`parse` は何も import しません。`kagari_mvi.py` と `kagari_mvi_exec.py` は、移した名前を再公開するので、元のモジュールからも import できます。テストは、`test_kagari_mvi.py`（Issue の選択・承認・本文と申告の読み取り・TSUMGI・行数の上限）、`test_kagari_mvi_run.py`（`run-once`）、`test_kagari_mvi_review.py`（`review-once`）、`test_kagari_mvi_cleanup.py`（Ready 化と `cleanup-once`）、`test_kagari_mvi_update_pr.py`（`update-once`）に分け、共通の偽の runner と Issue の見本は `kagari_mvi_testkit.py` に置きます。`just mvi::test` と `python3 components/kagari-mvi/test_kagari_mvi.py` は、どちらもすべてのテストのファイルを実行します。使うのは、Python の標準ライブラリと、subprocess から呼ぶ `gh api`（REST）・`git`・`sudo`・`claude` だけです。GraphQL は、Issue 本文を最後に編集した時刻を取る所（User 判断 2026-11-14）と、PR を Draft から Ready にする所（#432）の 2 か所だけで使います。どちらも REST に同じ機能が無いためです。
 - **TSUMGI の直接呼び出し**（#434、ADR-0010 D1）：編集を伴わない Leaf（今はレビュー）が使う TSUMGI の呼び出しは、`kagari_mvi_tsumgi.py` に分けています。分けたときは、本体 2 ファイルが当時の合計の上限に達していました（ADR-0010 Consequences）。
 - **状態の持ち方**：状態は GitHub Issue のラベルだけで持ちます（ADR-0007 D2）。DB、ref、ローカルの状態ファイルは使いません。既存の dispatch 経路と metadata にも依存しません。
 - **実行の単位**：1 回の実行で処理する Issue は最大 1 件です。systemd timer などから定期的に呼ぶ前提です。
@@ -322,6 +322,7 @@ python3 components/kagari-mvi/kagari_mvi.py work-once --repo OWNER/REPO --workdi
                                      # run-once → review-once を、承認済みの Issue が残る限り最大 3 件まで繰り返す（#535）
 just mvi::update-once OWNER/REPO     # base が進んだ runner の PR を、競合が無ければ更新して再テスト・再レビューする
 just mvi::merge-once OWNER/REPO      # oracle があるとき、Ready の runner の PR を、条項にもとづいて merge するか、人間に聞く（#697）
+just mvi::mutation-once OWNER/REPO --pr N   # runner の PR 1 件の、テストの甘さを数えて PR にコメントする（報告だけ、ADR-0019）
 just mvi::cleanup-once OWNER/REPO    # merge 済みの PR のブランチと作業ディレクトリを消す
 just mvi::test                       # 単体テスト（gh・git・sudo は偽物に差し替える）
 ```
@@ -619,13 +620,26 @@ oracle は、対象リポジトリが「どの変更でも守ること」を書�
 - **timer**：標準の方式の service は、各リポジトリの `update-once` の後、`orientation-once` の前に `merge-once` を呼びます（`update-once` が PR を最新に追従させた後に判断するためです）。`merge-once` が失敗しても、service の失敗にはせず、ログ（`merge-once failed (exit N, service not failed): OWNER/REPO`）に出すだけで、後ろの処理は止まりません。
 - **確認済み**（2026-12-19、caspar、sandbox、#697）：oracle の条項による自動の merge と記録、`never.md` に当たる PR で merge せずに聞くこと、その状態の番号の記録（#702）。**未確認**（単体テストのみ）：CI が 1 つも無い head（#700）と、保護ファイルを変えた PR で聞くこと。
 
+## `mutation-once` の動作（ADR-0019）
+
+`mutation-once --repo OWNER/REPO --workdir DIR [--pr N] [--minutes M]` は、runner の PR 1 件について、テストの甘さを数えて、PR にコメントします（`just mvi::mutation-once OWNER/REPO --pr N`）。PR が足したコードに小さな誤り（変異）を 1 つずつ入れ、Issue のテストコマンドが落ちるかを見ます。落ちなければ、テストはその誤りに気づいていません。**報告だけで、合否・Ready・merge には使いません**。ラベルも変えません。**timer からは呼びません**（手で実行します。理由は ADR-0019 D5）。
+
+- **対象の PR**：runner 自身が作った `kagari/issue-<番号>` の PR。`--pr` があればその PR（merge 済みでもよい）、無ければ、報告がまだ無い open の PR のうち番号が最も小さいもの。runner のテストの結果が今の head で通っていて、Issue に `kagari:running`・`kagari:blocked` が無いことが条件です。同じ head には 1 回だけ書きます。
+- **動かさないもの**：秘密情報（`### 秘密情報`）を宣言した Issue の PR（わざと誤らせたコードに、本物の値を渡さないため）と、テストでない Python の行を足していない PR。ログに理由を出して、終了コード 0 で終わります。
+- **変異**：PR が足したか変えた行だけに、`ast` で作ります。比較（`==` と `!=`、`<` と `<=` など）、`and` と `or`、`+` と `-`、`not` を外す、`True` と `False`、整数に 1 を足す、`return` の値を `None` にする、呼び出しの文を消す（ログの出力は除く）、の 8 種類です。
+- **実行**：Issue のロックとスロットを取り、`<workdir>/wt/<owner>__<repo>/issue-N.mutate` に head を checkout し、`run-once` のテストと同じ形（`kagari-agent`、使い捨ての HOME）で動かします。最初に変えない版を 1 回動かし、通らなければ、報告せずに終了コード 1 で終わります。変異ごとの時間は、変えない版の 3 倍まで（超えたら、気づいたと数えます）です。checkout は、終わったら消します。
+- **上限**：新しい変異を始めるのは 15 分まで（`--minutes`）、数は 30 件までです。変更の全体に散らばる順に選びます。全部を実行できなかったときは、報告にそう書きます。
+- **読み方**：生き残った変異には、動きが変わらないもの（等価な変異）が混ざります。また、テストが落ちたことだけを見るので、落ちた理由は確かめていません（不安定なテストは「気づいた」に数えます）。
+- **注意**：変異は、わざと誤らせたコードです。消す・止める処理の条件が逆になることもあり、それが `kagari-agent` の権限で動きます。ファイルの削除やプロセスの停止をするコードの PR では、ほかの Issue が動いていないときに実行してください。
+- **未確認**：caspar での動作。
+
 ## `cleanup-once` の動作（#432）
 
 人間が PR を merge した後に、その Issue の片付けをします。`run-once`・`review-once` と同じ timer から、順に呼んでください。
 
-1. **対象を数える**：`<workdir>/wt/<owner>__<repo>/` にある `issue-N`・`issue-N.verify`・`issue-N.review` と、clone に残っているローカルのブランチ `kagari/issue-N` から、Issue の番号を集めます。
+1. **対象を数える**：`<workdir>/wt/<owner>__<repo>/` にある `issue-N`・`issue-N.verify`・`issue-N.review`・`issue-N.mutate` と、clone に残っているローカルのブランチ `kagari/issue-N` から、Issue の番号を集めます。
 2. **PR の状態を調べる**：ブランチ `kagari/issue-N` の PR を、open と close の両方から探します。merge 済みの PR があり、open の PR が 1 つも無く、リモートのブランチの先端が merge された PR の head と同じで、ローカルのブランチの先端がその head と同じか祖先である（人間が PR に commit を足してから merge した場合など）場合だけ、次に進みます。祖先かどうかは、PR の head（`pull/N/head`）を fetch してから `git merge-base --is-ancestor` で確かめます。open の PR がある、merge せずに close した、PR が見つからない、merge の後に新しい commit がある（後の実行が push の前に `blocked` で止まり、commit を残した場合など）、のどれかなら、何も消さずに残します。
-3. **消す**：リモートのブランチ（GitHub がまだ消していなければ）、作業ディレクトリ（3 つとも）、clone のローカルのブランチ `kagari/issue-N` の順に消します。作業ディレクトリは、その Issue の目印を持つ `kagari-agent` のプロセスを止めてから、前回の作業ディレクトリと同じ方法で消します（#448、#456）。ローカルのブランチを最後にするのは、途中で失敗しても、次の実行で手順 1 がその番号を見つけられるようにするためです。ラベルは変えません。
+3. **消す**：リモートのブランチ（GitHub がまだ消していなければ）、作業ディレクトリ（4 つとも）、clone のローカルのブランチ `kagari/issue-N` の順に消します。作業ディレクトリは、その Issue の目印を持つ `kagari-agent` のプロセスを止めてから、前回の作業ディレクトリと同じ方法で消します（#448、#456）。ローカルのブランチを最後にするのは、途中で失敗しても、次の実行で手順 1 がその番号を見つけられるようにするためです。ラベルは変えません。
 4. **結果**：1 つの Issue の片付けが失敗しても（GitHub の API の失敗を含む）、残りの Issue を続けて処理します。失敗した Issue は、ログに `#N cleanup failed: <理由>` を出し、次の実行でもう一度試します。その Issue には、理由（例外の文。消せなかったパスを含む）を書いたコメントを **1 回だけ**付けます（本文の先頭の `kagari-mvi: cleanup failed (not blocked).` が目印で、同じ Issue にこの目印のコメントがすでにあれば、付けません。コメントが付けられなくても、ログに出して、残りの処理を続けます）。片付けの失敗だけでは、終了コードは 0 のままで、service は失敗になりません（#688）。Issue の一覧が取れないなど、片付けを始める前の失敗は、今までどおり終了コード 1 です。
 
 ### 既知の限界

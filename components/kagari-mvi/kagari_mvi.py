@@ -34,7 +34,7 @@ from kagari_mvi_report import report, review_report
 from kagari_mvi_request import RequestSteps
 from kagari_mvi_update_pr import UpdateSteps
 import kagari_mvi_declared as decl, kagari_mvi_ledger as ledger, kagari_mvi_consts as consts, kagari_mvi_secrets as secret  # noqa: E401
-import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update, kagari_mvi_oracle as oracle, kagari_mvi_merge as merge, kagari_mvi_retry as retry  # noqa: E401
+import kagari_mvi_interval as interval, kagari_mvi_slots as slots, kagari_mvi_update as update, kagari_mvi_oracle as oracle, kagari_mvi_merge as merge, kagari_mvi_retry as retry, kagari_mvi_mutation as mutation  # noqa: E401
 from kagari_mvi_lock import clone_held, shared_dir  # noqa: F401
 import kagari_mvi_api as api, kagari_mvi_orientation as orientation, kagari_mvi_targets as targets  # noqa: E401,E402
 # Moved out in #490; re-exported so that the tests and the recipes keep their names.
@@ -47,7 +47,7 @@ PER_PAGE = 100
 quote_path = lambda value: urllib.parse.quote(value, safe="")  # noqa: E731
 
 
-class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps, merge.MergeSteps):
+class Worker(PiSteps, AgentSteps, CleanupSteps, LimitSteps, RequestSteps, UpdateSteps, merge.MergeSteps, mutation.MutationSteps):
     slots_path = slots.CONFIG  # the host's N (tests replace it)
 
     def __init__(self, repo: str, run: Runner = subprocess_runner,
@@ -414,7 +414,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     review.add_argument("--reviewer", choices=("claude", "tsumgi"), default="claude")
     cleanup = sub.add_parser("cleanup-once", help="delete branches and directories of merged PRs")
     updater = sub.add_parser("update-once", help="merge the latest base into runner PRs that fell behind, test, review")
-    for command in (once, work, review, cleanup, updater, sub.add_parser("merge-once", help="merge Ready runner PRs that an oracle clause allows, or ask a human (#697)")):
+    for command in (once, work, review, cleanup, updater, sub.add_parser("merge-once", help="merge Ready runner PRs that an oracle clause allows, or ask a human (#697)"), mutation.add_parser(sub)):
         command.add_argument("--repo", required=True, help="OWNER/REPO")
         command.add_argument("--workdir", required=True, help="directory for clones and worktrees")
         command.add_argument("--agent-user", default="kagari-agent",
@@ -480,6 +480,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return orientation.orientation_once(Worker(args.repo), args.out_dir, args.plan_issue)
         worker = Worker(args.repo, agent_user=args.agent_user, claude=args.claude,
                         agent_config_dir=args.agent_config_dir, reviewer=getattr(args, "reviewer", "claude"))
+        if args.command == "mutation-once": return worker.mutation_once(os.path.abspath(args.workdir), args.pr, args.minutes)  # noqa: E701
         if args.command in ("review-once", "cleanup-once", "update-once", "merge-once"):
             return getattr(worker, args.command.replace("-", "_"))(os.path.abspath(args.workdir))
         allowed = [name.strip() for value in args.allow_actor for name in value.split(",")

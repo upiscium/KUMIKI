@@ -25,6 +25,10 @@ update-once repo *args:
 merge-once repo *args:
     {{python}} {{quote(worker)}} merge-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
 
+# Report on one runner PR of OWNER/REPO how many small wrong changes its tests notice (ADR-0019; e.g. --pr 12).
+mutation-once repo *args:
+    {{python}} {{quote(worker)}} mutation-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
+
 # Delete the branches and working directories of OWNER/REPO's merged KAGARI PRs.
 cleanup-once repo *args:
     {{python}} {{quote(worker)}} cleanup-once --repo {{quote(repo)}} --workdir {{quote(workdir)}} {{args}}
