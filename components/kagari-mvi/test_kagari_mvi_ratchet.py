@@ -294,34 +294,30 @@ class DetailTest(RepositoryBase):
                 (item,) = ratchet.python_findings(PY, PY.replace(old, new, 1))
                 self.assertIn(wanted, item.detail.split("\n"))
 
-    def test_other_files_show_their_diff_and_a_deleted_one_its_tests_or_its_start(self):
+    def test_other_files_show_their_diff_and_a_deleted_one_all_that_was_in_it(self):
         found = {item.text: item.detail for item in self.findings({
             "tests/test_calc.py": None, "tests/data.json": '{\n  "a": 1\n}\n', "tests/calc_test.cpp": None})}
         self.assertIn('+  "a": 1', found["`tests/data.json`：テストのデータか設定が変わった"].split("\n"))
-        self.assertEqual(found["`tests/test_calc.py`：ファイルごと削除された"],
-                         "その中のテスト: CalcTest, CalcTest.test_add, CalcTest.test_sub")
+        self.assertEqual(found["`tests/test_calc.py`：ファイルごと削除された"], "中身:\n" + PY.rstrip("\n"))
         self.assertEqual(found["`tests/calc_test.cpp`：ファイルごと削除された"], "中身:\nTEST(Calc, Add) {\n}")
 
-    def test_of_a_deleted_file_every_test_is_named_and_lines_left_out_are_counted(self):
-        text = "".join("def test_%d():\n    pass\n" % n for n in range(99))
-        self.assertTrue(ratchet.deleted(text).endswith("test_97, test_98"))
-        self.assertTrue(ratchet.deleted("expect(1)\n" * (ratchet.DELETED_LINES + 2)).endswith("expect(1)\n（ほか 2 行）"))
+    def test_a_deleted_file_has_all_that_was_in_it_and_the_names_of_its_python_tests(self):
+        text = "\ufeffdef fake():\n    pass\n" + "".join("def test_%d():\n    assert f(%d)\n" % (n, n) for n in range(99))
+        full, short = ratchet.deleted(text)
+        self.assertEqual(full, "中身:\n" + text[1:].rstrip("\n"))
+        self.assertTrue(short.endswith("（only the names）: " + ", ".join("test_%d" % n for n in range(99))))
+        self.assertEqual(ratchet.deleted("-" * 9000), ("中身:\n" + "-" * 9000, ""))  # too much for Python's parser
+        self.assertEqual(python_findings("x = 1\n", "-" * 9000), ["Python として読めず、既存のテストを比べられない"])
+        self.assertEqual(ratchet.deleted("expect(1)\n" * 9000), ("中身:\n" + ("expect(1)\n" * 9000).rstrip("\n"), ""))
 
-    def test_with_something_gone_what_was_added_to_the_file_is_shown(self):
-        """A test that was renamed and loosened reads as a deletion only, unless the new one is shown too."""
-        source = PY.replace("def test_add", "def test_add_numbers").replace("assertEqual(add(1, 2), 3)", "assertTrue(add(1, 2))")
-        (item,) = ratchet.python_findings(PY, source)
-        self.assertEqual(item.text, "テスト `CalcTest.test_add` が無くなった")
-        self.assertIn("+        self.assertTrue(add(1, 2))  # exact", item.added.split("\n"))
-        self.assertNotIn("test_sub", item.added)
-        (item,) = ratchet.python_findings(PY, PY.replace(", 3)", ", 4)") + "\n    def test_new(self):\n        pass\n")
-        self.assertEqual(item.added, "")  # nothing is gone
-
-    def test_added_methods_stand_under_their_own_class(self):
-        more = "\n\nclass B(Base):\n    def test_x(self):\n        weak()\n\n\nclass C(Base):\n    def test_x(self):\n        strong()\n"
-        (item,) = ratchet.python_findings(PY, PY.split("    def test_sub")[0].rstrip() + more)
-        self.assertEqual([line[1:].strip() for line in item.added.split("\n")],
-                         ["class B(Base):", "def test_x(self):", "weak()", "class C(Base):", "def test_x(self):", "strong()"])
+    def test_a_deleted_submodule_is_a_finding_that_cannot_be_shown(self):
+        git(self.origin, "update-index", "--add", "--cacheinfo", "160000,%s,tests/vendor.js" % ("1" * 40))
+        git(self.origin, "commit", "-q", "-m", "c")
+        base = git(self.origin, "rev-parse", "HEAD").strip()
+        git(self.origin, "rm", "-q", "--cached", "tests/vendor.js")
+        git(self.origin, "commit", "-q", "-m", "c")
+        self.assertEqual(ratchet.findings(mvi.subprocess_runner, self.clone, base, git(self.origin, "rev-parse", "HEAD").strip()),
+                         [ratchet.Finding("`tests/vendor.js`：ファイルごと削除された", None)])
 
     def test_a_renamed_data_file_with_another_content_shows_its_diff(self):
         rows = "".join('{"n": %d}\n' % n for n in range(20))
@@ -347,6 +343,69 @@ class DetailTest(RepositoryBase):
         self.assertEqual(found[1].detail, "-from real import n1 as m1\n+from fake import n1 as m1")
         (item,) = ratchet.python_findings("import a.b as c\n", "import d.b as c\n")
         self.assertEqual(item.detail, "-import a.b as c\n+import d.b as c")
+
+
+class AdditionsTest(RepositoryBase):
+    """What the session sees of the tests that the PR added: a check may have moved there, whole or in part."""
+
+    def added(self, files, base=None):
+        head, base = self.commit(files), base or self.base
+        found = ratchet.findings(mvi.subprocess_runner, self.clone, base, head)
+        return texts(found), ratchet.additions(mvi.subprocess_runner, self.clone, base, head)
+
+    def test_new_files_and_new_parts_of_python_files_are_shown_by_file(self):
+        batch = "import os\n\ndef test_batch():\n    assert work() == 3"
+        found, added = self.added({
+            "tests/test_calc.py": PY.replace("def test_add", "def test_add_numbers").replace("Equal(add(1, 2), 3)", "True(add(1, 2))"),
+            "tests/test_batch.py": batch + "\n", "tests/cases.json": '{"exit": 1}\n', "src/new.py": "x = 1\n", "tests/old_test.py": None})
+        self.assertEqual(found, ["`tests/old_test.py`：ファイルごと削除された", "`tests/test_calc.py`：テスト `CalcTest.test_add` が無くなった"])
+        self.assertEqual(added, [("tests/cases.json", '{"exit": 1}'), ("tests/test_batch.py", batch), (
+            "tests/test_calc.py", "# in the class CalcTest, which was there:\n    def test_add_numbers(self):\n"
+                                  "        \"\"\"Adds.\"\"\"\n        self.assertTrue(add(1, 2))  # exact")])
+
+    def test_what_is_an_added_part_of_a_python_file(self):
+        more = "\n\nclass B(Base):\n    def test_x(self):\n        weak()\n\n\nclass C(Base):\n    def test_x(self):\n        strong()\n"
+        self.assertEqual([line.strip() for line in ratchet.python_additions(PY, PY + more).split("\n")],
+                         ["class B(Base):", "def test_x(self):", "weak()", "class C(Base):", "def test_x(self):", "strong()"])
+        self.assertEqual(ratchet.python_additions("\ufeffX = 1\n", "\ufeffimport os\nX = 1\nA, B = 1, 2\nos.run()\n"), "import os\nA, B = 1, 2")
+        for pair in ((PY, "def (:\n"), ("def (:\n", PY)):  # the finding says that it cannot be compared
+            self.assertEqual(ratchet.python_additions(*pair), "")
+
+    def test_lines_added_in_another_language_are_shown_unless_the_finding_shows_them(self):
+        more = "TEST(Calc, Sub) {\n  EXPECT_EQ(1, 1);\n}"
+        self.assertEqual(self.added({"tests/calc_test.cpp": "TEST(Calc, Add) {\n}\n" + more + "\n"}), ([], [("tests/calc_test.cpp", more)]))
+        git(self.origin, "reset", "-q", "--hard", self.base)
+        found, added = self.added({"tests/calc_test.cpp": "TEST(Calc, Add) {}\n" + more + "\n"})
+        self.assertEqual((len(found), added), (1, []))
+
+    def test_what_cannot_be_read_is_said_and_a_file_that_is_gone_or_changed_data_is_not_shown(self):
+        git(self.origin, "update-index", "--add", "--cacheinfo", "160000,%s,tests/vendor.js" % ("1" * 40))
+        git(self.origin, "commit", "-q", "-m", "c")  # a new submodule whose name looks like code
+        os.makedirs(os.path.join(self.origin, "tests/vendor.js"))
+        _, added = self.added({"tests/test_new.py": b"x = '\xff'\n", "tests/old_test.py": None, "tests/data.json": "{\n}\n[]\n"})
+        self.assertEqual(added, [("tests/test_new.py", ratchet.UNSHOWN), ("tests/vendor.js", ratchet.UNSHOWN)])
+
+    def test_a_file_that_becomes_a_test_by_its_new_name_is_a_new_one(self):
+        hook, check = "import pytest\n\n@pytest.fixture(autouse=True)\ndef calm():\n    stop()", "def test_c():\n    assert c() == 1"
+        base = self.commit({"docs/sample.py": hook + "\n", "src/check.py": check + "\n"})
+        found, added = self.added({"docs/sample.py": None, "tests/conftest.py": hook + "\n", "src/check.py": None,
+                                   "tests/test_c.py": check + "\n"}, base)
+        self.assertEqual(found, ["`tests/conftest.py`：既存のテストにも効く `calm` が足された"])
+        self.assertEqual(added, [("tests/conftest.py", hook), ("tests/test_c.py", check)])
+
+    def test_a_renamed_file_shows_only_what_is_new_in_it(self):
+        _, added = self.added({"tests/test_calc.py": None, "tests/test_calc2.py": PY + "\nMORE = 1\n"})
+        self.assertEqual(added, [("tests/test_calc2.py", "MORE = 1")])
+
+    def test_what_the_base_changed_meanwhile_is_not_of_the_pr_and_does_not_hide_its_own(self):
+        same = PY + "\n    def test_same(self):\n        self.assertEqual(add(0, 0), 0)\n"
+        head = self.commit({"tests/test_new.py": "x = 1\n", "tests/test_calc.py": same})
+        git(self.origin, "checkout", "-q", "main")
+        tip = self.commit({"tests/old_test.py": "def other():\n    pass\n", "tests/test_main_only.py": "y = 1\n", "tests/test_calc.py": same})
+        self.assertEqual(ratchet.findings(mvi.subprocess_runner, self.clone, tip, head), [])
+        calc, new = ratchet.additions(mvi.subprocess_runner, self.clone, tip, head)
+        self.assertEqual((calc[0], new), ("tests/test_calc.py", ("tests/test_new.py", "x = 1")))
+        self.assertIn("def test_same(self):", calc[1])
 
 
 class ReadmeTest(unittest.TestCase):

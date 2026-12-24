@@ -181,7 +181,7 @@ def ask_tests(head: str, weaker: Sequence[ratchet.Finding], asked: Dict[int, str
         len(asked), "。ほかの %d 件は根拠あり" % rest if rest else "")
     return ask_body(head, NO_BASIS_STATE, reason, by_judge=by_judge) + ratchet.listed(
         "根拠を確かめられない変更と、その理由", ["%s：%s" % (weaker[n - 1].text, ratchet.span(why)) for n, why in asked.items()]) + (
-            "\n\n%s`%s`（Issue の本文とテストの変更がこのままなら、head が動いても判断し直さない）" % (SAME_TESTS, mark) if mark else "")
+            "\n\n%s`%s`（Issue の本文と既存のテストの変更がこのままなら、head が動いても、テストが足されても、判断し直さない）" % (SAME_TESTS, mark) if mark else "")
 
 
 def files_summary(files: List[Dict[str, Any]]) -> str:
@@ -297,7 +297,7 @@ class MergeSteps:
         same = basis.fingerprint(issue.get("body") or "", weaker)
         if weaker and any(body.startswith(ASK_PREFIX) and "%s`%s`" % (SAME_TESTS, same) in body for body in mine):
             return skip("a human was already asked about the same changes of existing tests, at an earlier head")
-        asked, founded, by_judge = self.tests_basis(workdir, number, pr, issue, weaker) if weaker else ({}, {}, False)
+        asked, founded, by_judge = self.tests_basis(workdir, clone, number, pr, issue, weaker) if weaker else ({}, {}, False)
         if asked:  # ADR-0018: a passing test run is no ground when the tests themselves changed without a basis
             again = any(why in basis.TRY_AGAIN for why in asked.values())
             self.comment(pr_number, ask_tests(head, weaker, asked, by_judge, "" if again else same))
@@ -315,7 +315,7 @@ class MergeSteps:
             "%s：%s" % (weaker[n - 1].text, ratchet.span(quote)) for n, quote in founded.items()]) if founded else ""))
         self.log("merge-once: PR #%d merged by oracle: %s" % (pr_number, clause))
 
-    def tests_basis(self, workdir: str, number: int, pr: Dict[str, Any], issue: Dict[str, Any],
+    def tests_basis(self, workdir: str, clone: str, number: int, pr: Dict[str, Any], issue: Dict[str, Any],
                     weaker: Sequence[ratchet.Finding]) -> Tuple[Dict[int, str], Dict[int, str], bool]:
         """({number of a finding: why a human is asked}, {number: the quote of the Issue}, a session answered)."""
         every = lambda why: {n: why for n in range(1, len(weaker) + 1)}  # noqa: E731
@@ -324,10 +324,11 @@ class MergeSteps:
         if problem:
             return every(problem), {}, False
         body = issue.get("body") or ""
-        hidden = {n: "中身を比べられないので、根拠を確かめられない" for n, item in enumerate(weaker, 1) if item.detail is None}
+        unseen = "中身を見せられない（文字でない、または読めない）ので、根拠を確かめられない"
+        hidden = {n: unseen for n, item in enumerate(weaker, 1) if item.detail is None}
         if len(hidden) == len(weaker):
             return hidden, {}, False
-        prompt = basis.prompt(number, body, weaker)
+        prompt = basis.prompt(number, body, weaker, ratchet.additions(self.run, clone, pr["base"]["sha"], pr["head"]["sha"]))
         if prompt is None:
             return every("変更が多すぎて、判断役に渡せない"), {}, False
         try:

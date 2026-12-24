@@ -14,10 +14,11 @@ import re
 import unittest
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from kagari_mvi_exec import SAFE_GIT
+from kagari_mvi_exec import SAFE_GIT, CommandError
 
 Run = Callable[..., str]
 Change = Tuple[str, str, str]  # status letter, path at the merge base, path at the head
+Added = Tuple[str, str]  # path, and what the PR added to it
 Unit = Tuple[str, str]  # one statement: its code without comments, layout and docstring, and its source as written
 
 
@@ -25,7 +26,7 @@ class Finding(NamedTuple):
     """One existing test, or part of one, that the PR deletes or changes."""
     text: str  # for the comment
     detail: Optional[str]  # what changed, for the session that looks for a basis; None: it cannot be shown
-    added: str = ""  # of something that is gone from a Python file: what was added there, perhaps in its place
+    short: str = ""  # of a deleted Python file: only the names of its tests, for when the details are too long together
 
 
 TEST_DIRS = ("test", "tests", "__tests__", "testdata", "__snapshots__")  # all below is of the tests: data too
@@ -47,8 +48,10 @@ SWITCHED_OFF = re.compile(
 # Added to a module or class that was there, these act on its existing tests. unittest's own methods count too.
 ACTS_ON_ALL = re.compile(r"(?:setUpModule|tearDownModule|load_tests|(?:setup|teardown)_(?:module|function|class|method)"
                          r"|pytest_\w+|pytestmark|collect_ignore(?:_glob)?|__test__)$")
+GIT = ["git", "--literal-pathspecs"]
 WHOLE_DIRECTORY = ("conftest.py", "__init__.py")  # a new one of these acts on the tests beside it
-DELETED_LINES = 60  # shown of a deleted file without Python tests, up to 160 characters each
+UNSHOWN = "(it cannot be shown)"
+UNPARSED = (SyntaxError, ValueError, RecursionError, MemoryError)  # of ast.parse; the last for a very deep or long line
 SHOWN = 20  # findings listed in the comment
 
 
@@ -166,20 +169,17 @@ def python_findings(before: str, after: str) -> List[Finding]:
         trees = [ast.parse(text).body for text in texts]
         fixtures = set(autouse(trees[1])) - set(autouse(trees[0]))
         old, new = [units(tree, text.split("\n")) for tree, text in zip(trees, texts)]
-    except (SyntaxError, ValueError, RecursionError):
+    except UNPARSED:
         return [Finding("Python として読めず、既存のテストを比べられない", None)]
     found = []
     loose: List[List[Unit]] = [[unit for name, items in side.items() if name.endswith(" 行の文") for unit in items]
                                for side in (old, new)]
-    fresh = [unit for name, items in new.items() if name not in old and not name.startswith("import ")
-             and not name.endswith(" 行の文") for unit in items]
     for name, items in old.items():
         kind = "テスト" if is_test_name(name) else "テストの部品"
         if name.endswith(" 行の文"):  # keyed by line number, so compared by its code below
             continue
         if name not in new:
-            found.append(Finding("%s `%s` が無くなった" % (kind, name), compared(items, []),
-                                 "" if name.startswith("import ") else compared([], fresh)))
+            found.append(Finding("%s `%s` が無くなった" % (kind, name), compared(items, [])))
         elif [code for code, _ in new[name]] != [code for code, _ in items]:
             found.append(Finding("%s `%s` が変わった" % (kind, name), compared(items, new[name])))
     if sorted(code for code, _ in loose[0]) != sorted(code for code, _ in loose[1]):
@@ -197,6 +197,25 @@ def python_findings(before: str, after: str) -> List[Finding]:
         elif ACTS_ON_ALL.match(last) or last in fixtures or (scope and hasattr(unittest.IsolatedAsyncioTestCase, last)):
             found.append(Finding("既存のテストにも効く `%s` が足された" % name, compared([], items)))
     return found
+
+
+def python_additions(before: str, after: str) -> str:
+    """The functions, classes, assignments and imports that only the later of two texts of one Python file has."""
+    texts = [text.lstrip("\ufeff") for text in (before, after)]
+    try:
+        old, new = [units(ast.parse(text).body, text.split("\n")) for text in texts]
+    except UNPARSED:
+        return ""  # python_findings says that this file cannot be compared
+    parts: List[str] = []
+    for name, items in new.items():
+        if name in old or name.endswith(" 行の文"):
+            continue
+        scope = name.rpartition(".")[0]
+        for _, source in items:
+            shown = ("# in the class %s, which was there:\n" % scope if scope in old else "") + source
+            if shown not in parts[-1:]:  # `A, B = 1, 2` has two names
+                parts.append(shown)
+    return "\n".join(parts)
 
 
 def text_findings(patch: str) -> List[Finding]:
@@ -226,16 +245,14 @@ def changes(names: str) -> List[Change]:
     return found
 
 
-def deleted(text: str) -> str:
-    """What was in a deleted file: the names of its Python tests, else its lines."""
+def deleted(text: str) -> Tuple[str, str]:
+    """(all of a deleted file, the names of its Python tests or "")."""
+    text = text.lstrip("\ufeff").rstrip("\n")
     try:
         names = [name for name in units(ast.parse(text).body, text.split("\n")) if is_test_name(name)]
-    except (SyntaxError, ValueError, RecursionError):
+    except UNPARSED:
         names = []
-    lines = text.rstrip("\n").split("\n")
-    rest = "\n（ほか %d 行）" % (len(lines) - DELETED_LINES) if len(lines) > DELETED_LINES else ""
-    return ("その中のテスト: %s" % ", ".join(names) if names else
-            "中身:\n%s%s" % ("\n".join(line[:160] for line in lines[:DELETED_LINES]), rest))
+    return "中身:\n" + text, "長いので、中のテストの名前だけ（only the names）: %s" % ", ".join(names) if names else ""
 
 
 def file_findings(run: Run, git: List[str], base: str, head: str, change: Change) -> List[Finding]:
@@ -243,12 +260,12 @@ def file_findings(run: Run, git: List[str], base: str, head: str, change: Change
 
     def text(commit: str, path: str) -> str:
         return run(git + ["show", "%s:%s" % (commit, path)])
-    if status in ("A", "C"):
+    if status == "A":
         return python_findings("", text(head, new)) if new.rsplit("/", 1)[-1] in WHOLE_DIRECTORY else []
     if status == "D":
         try:
-            return [Finding("ファイルごと削除された", deleted(text(base, old)))]
-        except UnicodeDecodeError:
+            return [Finding("ファイルごと削除された", *deleted(text(base, old)))]
+        except (UnicodeDecodeError, CommandError):  # not text, or no file at all (a submodule)
             return [Finding("ファイルごと削除された", None)]
     if status == "T":
         return [Finding("ファイルの種類が変わった", None)]
@@ -268,18 +285,53 @@ def file_findings(run: Run, git: List[str], base: str, head: str, change: Change
         return [Finding("UTF-8 で読めず、比べられない", None)]
 
 
+def compare(run: Run, git: List[str], base: str, head: str) -> Tuple[str, List[Change]]:
+    """(the merge base, what changed since). A copy, and a file that was no test before it was renamed, are new files."""
+    start = run(git + ["merge-base", base, head]).strip()
+    names = run(git + ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "%s..%s" % (start, head)])
+    return start, [("A", new, new) if status == "C" or (status == "R" and not is_test_file(old)) else (status, old, new)
+                   for status, old, new in changes(names)]
+
+
 def findings(run: Run, clone: str, base: str, head: str) -> List[Finding]:
     """One entry per existing test (or part of one) that `head` deletes or changes, compared with the merge base.
 
     `base` and `head` must be in the clone already (pr_diff fetches them the same way). Raises CommandError
     when git fails, so a PR that could not be compared is never treated as one without findings."""
-    git = ["git", "--literal-pathspecs", "-C", clone] + SAFE_GIT
+    git = GIT + ["-C", clone] + SAFE_GIT
     for sha in (base, head):
         run(git + ["fetch", "--no-tags", "origin", sha])
-    start = run(git + ["merge-base", base, head]).strip()
-    names = run(git + ["diff", "--no-ext-diff", "--name-status", "-z", "-M", "%s..%s" % (start, head)])
-    return [item._replace(text="%s：%s" % (span(change[1]), item.text)) for change in changes(names)
+    start, changed = compare(run, git, base, head)
+    return [item._replace(text="%s：%s" % (span(change[1]), item.text)) for change in changed
             if is_test_file(change[1]) for item in file_findings(run, git, start, head, change)]
+
+
+def file_additions(run: Run, git: List[str], base: str, head: str, change: Change) -> str:
+    status, old, new = change
+    try:
+        after = run(git + ["show", "%s:%s" % (head, new)])
+        if status == "A":
+            return after
+        if old.lower().endswith(".py") and new.lower().endswith(".py"):
+            return python_additions(run(git + ["show", "%s:%s" % (base, old)]), after)
+        patch = run(git + ["diff", "--no-ext-diff", "--no-textconv", "-M", "-U0", "%s..%s" % (base, head), "--"]
+                    + sorted({old, new}))
+    except (UnicodeDecodeError, CommandError):  # not text, or no file at all (a submodule)
+        return UNSHOWN
+    if text_findings(patch):
+        return ""  # the finding shows them already
+    return "\n".join(line[1:] for line in patch.partition("\n@@ ")[2].split("\n") if line.startswith("+"))
+
+
+def additions(run: Run, clone: str, base: str, head: str) -> List[Added]:
+    """What the PR added to the tests, by file: a check that is gone from one place may stand there now.
+
+    Only after findings(), which fetches both commits. A line added to test data that was there is a finding already."""
+    git = GIT + ["-C", clone] + SAFE_GIT
+    start, changed = compare(run, git, base, head)
+    parts = [(change[2], file_additions(run, git, start, head, change).strip("\n")) for change in changed
+             if change[0] not in ("D", "T") and is_test_file(change[2]) and (change[0] == "A" or is_code(change[2]))]
+    return [(path, text) for path, text in parts if text]
 
 
 def listed(title: str, lines: Sequence[str]) -> str:
