@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -87,6 +88,18 @@ class WorkOnceTest(unittest.TestCase):
     def test_blocked_stops_the_loop_after_the_review(self):
         code, calls = self.work(StubWorker([1, 2], run_codes={1: 1}))
         self.assertEqual((code, calls), (1, ["run 1", "review None"]))
+
+    def test_a_failed_review_fails_the_command(self):  # the service fails on this exit code; lost in #536
+        for approved, run_codes, review_codes, expected in (
+                ([1, 2], {}, {1: 1}, ["run 1", "review 1"]),  # the Issue run-once just implemented; 2 is left
+                ([1, 2], {}, {2: 1}, ["run 1", "review 1", "run 2", "review 2"]),  # after a review that passed
+                ([], {}, {None: 1}, ["run none", "review None"]),  # an older Issue, nothing to implement
+                ([1], {1: 3}, {None: 1}, ["run 1", "review None"])):  # a usage limit does not hide the failure
+            with self.subTest(expected=expected, run_codes=run_codes), tempfile.TemporaryDirectory() as workdir:
+                worker = StubWorker(approved, run_codes, review_codes)
+                with mock.patch.object(mvi, "Worker", return_value=worker):
+                    code = mvi.main(["work-once", "--repo", "o/r", "--workdir", workdir, "--allow-actor", "a"])
+                self.assertEqual((code, worker.calls), (1, expected))
 
     def test_usage_limit_stops_the_loop_and_is_not_a_failure(self):
         code, calls = self.work(StubWorker([1, 2], run_codes={1: 3}))
