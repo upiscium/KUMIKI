@@ -20,7 +20,7 @@ NOW = datetime.datetime(2026, 11, 24, 12, 0, tzinfo=datetime.timezone.utc)
 
 def grant(kind="bash", match="make deploy", scope="issue", repo="o/r", number=7, **more):
     base = {"id": "g1", "kind": kind, "match": match, "scope": scope, "repo": repo, "issue": number,
-            "expires": "2026-12-24T00:00:00Z", "created": "2026-11-24T00:00:00Z", "reason": "t", "revoked": None}
+            "expires": "2099-12-24T00:00:00Z", "created": "2026-11-24T00:00:00Z", "reason": "t", "revoked": None}
     base.update(more)
     return base
 

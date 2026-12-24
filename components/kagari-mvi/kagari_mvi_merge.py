@@ -3,7 +3,9 @@
 Only in a repository with an oracle (`.kumiki/oracle/` on the default branch, kagari_mvi_oracle.py).
 A PR is judged only when all of ADR-0016 D5 can hold: the latest review of the PR's present head is all
 PASS, the runner's test result is of that head and passed, every check run and status of the head
-succeeded (a head without any is asked about, #700), and no protected file is changed. Then one `claude -p` session without any tool (D6) answers
+succeeded (a head without any is asked about, #700), no protected file is changed, and the approved Issue calls
+for every existing test that is deleted or changed (kagari_mvi_ratchet.py finds them, kagari_mvi_basis.py the basis,
+ADR-0018; a session of its own, only for such PRs). Then one `claude -p` session without any tool (D6) answers
 one JSON line: merge with the oracle clause that allows it, or ask a human. The runner checks that the
 clause is in the oracle it read (`never.md` / `asking.md` clauses are no basis for a merge), merges with
 `gh pr merge --merge --match-head-commit <head>` and writes one record line on the PR. Otherwise it
@@ -16,10 +18,12 @@ import contextlib
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import kagari_mvi_basis as basis
 import kagari_mvi_consts as consts
 import kagari_mvi_oracle as oracle_mod
+import kagari_mvi_ratchet as ratchet
 import kagari_mvi_slots as slots
 from kagari_mvi_diff import pr_diff
 from kagari_mvi_exec import CommandError, UsageLimit, new_mark, protected_paths
@@ -33,6 +37,7 @@ REVIEW_PREFIX = "kagari-mvi: independent review"  # kagari_mvi_report.review_rep
 READY_LINE = "- ready for review: yes"  # kagari_mvi_state.ready_decision (a test keeps them equal)
 ASK_PREFIX = "kagari-mvi: 人間の判断が要る（merge-once）"
 MERGED_PREFIX = "kagari-mvi: merged by oracle — "
+SAME_TESTS = "テストの変更の印: "  # an open question about the same changes: a new head does not answer it
 JUDGE_TOOLS = ""  # no tool at all: no file editing, no Bash, no Web, no reading (ADR-0016 D6)
 JUDGE_DENY = ["Bash", "Edit", "Write", "NotebookEdit", "Agent", "WebFetch", "WebSearch", "Read", "Glob", "Grep"]
 NOT_A_BASIS = ("never.md", "asking.md")  # what must not happen, and when to ask: never a reason to merge
@@ -169,6 +174,16 @@ def merge_record(clause: str, version: str, merge_commit: str) -> str:
     return "%s%s（oracle %s）。戻すには revert %s。" % (MERGED_PREFIX, clause, version[:8], merge_commit)
 
 
+def ask_tests(head: str, weaker: Sequence[ratchet.Finding], asked: Dict[int, str], by_judge: bool, mark: str) -> str:
+    """The comment about the changes of existing tests that the approved Issue does not call for (ADR-0018)."""
+    rest = len(weaker) - len(asked)
+    reason = "承認された Issue に根拠を確かめられない、既存のテストの変更がある（%d 件%s）" % (
+        len(asked), "。ほかの %d 件は根拠あり" % rest if rest else "")
+    return ask_body(head, NO_BASIS_STATE, reason, by_judge=by_judge) + ratchet.listed(
+        "根拠を確かめられない変更と、その理由", ["%s：%s" % (weaker[n - 1].text, ratchet.span(why)) for n, why in asked.items()]) + (
+            "\n\n%s`%s`（Issue の本文と既存のテストの変更がこのままなら、head が動いても、テストが足されても、判断し直さない）" % (SAME_TESTS, mark) if mark else "")
+
+
 def files_summary(files: List[Dict[str, Any]]) -> str:
     lines = ["%s %s (+%s -%s)" % (f.get("status"), f.get("filename"), f.get("additions"), f.get("deletions"))
              for f in files[:MAX_FILES_LISTED]]
@@ -278,6 +293,16 @@ class MergeSteps:
             self.comment(pr_number, ask_body(head, PROTECTED_STATE, "保護ファイルを変えている: %s" % ", ".join(protected[:10]),
                                              by_judge=False))
             return self.log("merge-once: PR #%d asks a human: protected files" % pr_number)
+        weaker = ratchet.findings(self.run, clone, pr["base"]["sha"], head)
+        same = basis.fingerprint(issue.get("body") or "", weaker)
+        if weaker and any(body.startswith(ASK_PREFIX) and "%s`%s`" % (SAME_TESTS, same) in body for body in mine):
+            return skip("a human was already asked about the same changes of existing tests, at an earlier head")
+        asked, founded, by_judge = self.tests_basis(workdir, clone, number, pr, issue, weaker) if weaker else ({}, {}, False)
+        if asked:  # ADR-0018: a passing test run is no ground when the tests themselves changed without a basis
+            again = any(why in basis.TRY_AGAIN for why in asked.values())
+            self.comment(pr_number, ask_tests(head, weaker, asked, by_judge, "" if again else same))
+            return self.log("merge-once: PR #%d asks a human: no basis for %d of %d changes of existing tests"
+                            % (pr_number, len(asked), len(weaker)))
         decision, clause, reason = self.judge(workdir, clone, number, pr, issue, files, reviews[-1], oracle)
         if decision != "merge":
             self.comment(pr_number, ask_body(head, decision, reason, clause))
@@ -285,8 +310,44 @@ class MergeSteps:
         self.run(["gh", "pr", "merge", str(pr_number), "--repo", self.repo, "--merge", "--match-head-commit", head])
         merged = self.api("GET", self.repo_path("/pulls/%d" % pr_number)) or {}
         commit = merged.get("merge_commit_sha") if merged.get("merged") else None
-        self.comment(pr_number, merge_record(clause, oracle["version"], commit or "（merge commit は未確認。PR の履歴を見る）"))
+        record = merge_record(clause, oracle["version"], commit or "（merge commit は未確認。PR の履歴を見る）")
+        self.comment(pr_number, record + (ratchet.listed("既存のテストの変更と、根拠にした Issue の文", [
+            "%s：%s" % (weaker[n - 1].text, ratchet.span(quote)) for n, quote in founded.items()]) if founded else ""))
         self.log("merge-once: PR #%d merged by oracle: %s" % (pr_number, clause))
+
+    def tests_basis(self, workdir: str, clone: str, number: int, pr: Dict[str, Any], issue: Dict[str, Any],
+                    weaker: Sequence[ratchet.Finding]) -> Tuple[Dict[int, str], Dict[int, str], bool]:
+        """({number of a finding: why a human is asked}, {number: the quote of the Issue}, a session answered)."""
+        every = lambda why: {n: why for n in range(1, len(weaker) + 1)}  # noqa: E731
+        problem = basis.text_problem(self.api_pages(self.repo_path("/issues/%d/timeline" % number)),
+                                     self.body_edited_at(number), pr["created_at"])  # read after the body
+        if problem:
+            return every(problem), {}, False
+        body = issue.get("body") or ""
+        unseen = "中身を見せられない（文字でない、または読めない）ので、根拠を確かめられない"
+        hidden = {n: unseen for n, item in enumerate(weaker, 1) if item.detail is None}
+        if len(hidden) == len(weaker):
+            return hidden, {}, False
+        prompt = basis.prompt(number, body, weaker, ratchet.additions(self.run, clone, pr["base"]["sha"], pr["head"]["sha"]))
+        if prompt is None:
+            return every("変更が多すぎて、判断役に渡せない"), {}, False
+        try:
+            outcome = self.toolless(workdir, number, "tests", basis.RULES, prompt)
+        except CommandError:  # it ended with an error or ran too long; a usage limit or a missing login is raised on
+            return every(basis.FAILED), {}, True
+        if outcome["errored"]:
+            return every(basis.FAILED), {}, True
+        asked, founded = basis.unfounded(body, len(weaker), outcome["text"])
+        founded = {n: quote for n, quote in founded.items() if n not in hidden}
+        return dict(sorted({**asked, **hidden}.items())), founded, True
+
+    def toolless(self, workdir: str, number: int, name: str, rules: str, prompt: str) -> Dict[str, Any]:
+        """One `claude -p` session without any tool, in an empty directory that the agent user can enter."""
+        cwd = shared_dir(workdir, self.slug, "merge-judge")
+        os.makedirs(cwd, exist_ok=True)
+        settings = {"permissions": {"allow": [], "deny": JUDGE_DENY}, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"}}
+        return self.launch_claude(workdir, cwd, "issue-%d-%s" % (number, name), JUDGE_TOOLS, settings, rules, prompt,
+                                  mark=new_mark(self.slug, number, name))
 
     def judge(self, workdir: str, clone: str, number: int, pr: Dict[str, Any], issue: Dict[str, Any],
               files: List[Dict[str, Any]], review: str, oracle: Dict[str, Any]) -> Tuple[Any, Optional[str], str]:
@@ -298,11 +359,7 @@ class MergeSteps:
                   "[end of the PR diff]\n\nLatest independent review (of this head):\n%s\n[end of the review]\n"
                   % (oracle_mod.section(oracle), number, (issue.get("body") or "").strip("\n"), pr["number"],
                      files_summary(files), diff, review[:MAX_REVIEW_CHARS]))
-        cwd = shared_dir(workdir, self.slug, "merge-judge")  # an empty directory the agent user can enter
-        os.makedirs(cwd, exist_ok=True)
-        settings = {"permissions": {"allow": [], "deny": JUDGE_DENY}, "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"}}
-        outcome = self.launch_claude(workdir, cwd, "issue-%d-merge" % number, JUDGE_TOOLS, settings, JUDGE_RULES,
-                                     prompt, mark=new_mark(self.slug, number, "merge"))
+        outcome = self.toolless(workdir, number, "merge", JUDGE_RULES, prompt)
         found = None if outcome["errored"] else parse_decision(outcome["text"])
         if found is None:
             return 0, None, "判断役の出力を読めない（1 行の JSON でない、または判断役が失敗した）"
