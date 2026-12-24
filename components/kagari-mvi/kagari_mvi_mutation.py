@@ -37,7 +37,7 @@ WRITE = 'cat > "$1"'  # as the agent user: the test may have left a link there, 
 
 def add_parser(sub: Any) -> Any:
     parser = sub.add_parser("mutation-once", help="report how many small wrong changes of a runner PR its tests notice (ADR-0019)")
-    parser.add_argument("--pr", type=int, help="this runner PR, open or merged (default: the oldest open one without a report)")
+    parser.add_argument("--pr", type=int, help="this runner PR, open or merged, also when it has a report (default: the oldest open one without a report)")
     parser.add_argument("--minutes", type=int, default=MINUTES_DEFAULT, help="start no new mutant after this (default %d)" % MINUTES_DEFAULT)
     return parser
 
@@ -48,8 +48,6 @@ def cell(text: str) -> str:
 
 
 def report(head: str, test: str, total: int, results: List[Result], seconds: float, why: str, unread: Sequence[str]) -> str:
-    if not results:
-        why = "%s。テスト 1 回が長く、1 件も実行できなかったので、テストの良し悪しは分からない" % why
     missed = [(mutant, before) for mutant, before, noticed in results if not noticed]
     lines = [PREFIX, "", "- head: `%s`" % head, "- test command: %s（変えない版は %d 秒で通過）" % (cell(test), round(seconds)),
              "- テストが気づいた変異: %d / %d（変異の候補は %d 件。%s）" % (len(results) - len(missed), len(results), total, why)]
@@ -83,7 +81,7 @@ class MutationSteps:
                               self.slots_path) is None:
                     continue
                 try:
-                    if self.mutation_locked(workdir, number, pull, me, minutes):
+                    if self.mutation_locked(workdir, number, pull, me, minutes, again=pr_number is not None):
                         return 0
                 except Exception as error:  # noqa: BLE001 - a report only: no label is touched
                     self.log("mutation-once: PR #%d failed: %s" % (pull["number"], getattr(error, "output", "") or error))
@@ -91,8 +89,8 @@ class MutationSteps:
         self.log("mutation-once: no report was made")
         return failed
 
-    def mutation_locked(self, workdir: str, number: int, pull: Dict[str, Any], me: str, minutes: int) -> bool:
-        """True when a report was posted."""
+    def mutation_locked(self, workdir: str, number: int, pull: Dict[str, Any], me: str, minutes: int, again: bool) -> bool:
+        """True when a report was posted. `again`: also when this head has one, e.g. to try more mutants."""
         def skip(why: str) -> bool:
             self.log("mutation-once: PR #%d skipped: %s" % (pull["number"], why))
             return False
@@ -102,7 +100,7 @@ class MutationSteps:
             return skip("Issue #%d is running or blocked" % number)
         mine = [c.get("body") or "" for c in self.api_pages(self.repo_path("/issues/%d/comments" % pull["number"]))
                 if (c.get("user") or {}).get("login") == me]
-        if any(body.startswith(PREFIX) and "- head: `%s`" % head in body for body in mine):
+        if not again and any(body.startswith(PREFIX) and "- head: `%s`" % head in body for body in mine):
             return skip("head %s already has a report" % head)
         tests = [body for body in mine if body.startswith(TEST_REPORT_PREFIX)]
         if not tests or ("tested commit: `%s`" % head) not in report_header(tests[-1]) or runner_exit_code(tests[-1]) != 0:
@@ -118,6 +116,8 @@ class MutationSteps:
         if not found:
             return skip("no mutant for the Python lines of the PR (%d files could not be read)" % len(unread))
         results, seconds, why = self.run_mutants(workdir, clone, number, head, test, found, deadline, minutes)
+        if not results:  # a report of 0 mutants says nothing, and would keep this head from a real one
+            return skip("no mutant was run: one run of its test takes %d s, so --minutes %d is too short" % (round(seconds), minutes))
         self.comment(pull["number"], report(head, test, len(found), results, seconds, why, unread))
         self.log("mutation-once: PR #%d: %d of %d mutants noticed" % (
             pull["number"], sum(noticed for _, _, noticed in results), len(results)))

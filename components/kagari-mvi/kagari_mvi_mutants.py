@@ -11,11 +11,12 @@ import copy
 import re
 from typing import Any, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
+from kagari_mvi_ratchet import is_test_file
+
 SWAPS = {ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
          ast.Is: ast.IsNot, ast.IsNot: ast.Is, ast.In: ast.NotIn, ast.NotIn: ast.In, ast.And: ast.Or, ast.Or: ast.And,
          ast.Add: ast.Sub, ast.Sub: ast.Add}
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", re.M)
-TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|testdata)/|(?:^|/)(?:test_[^/]*|[^/]*_test|[^/]*_?testkit|conftest)\.py$")
 
 
 class Mutant(NamedTuple):
@@ -27,8 +28,8 @@ class Mutant(NamedTuple):
 
 
 def is_target(path: str) -> bool:
-    """Python code that is not a test."""
-    return path.endswith(".py") and not TEST_PATH.search(path)
+    """Python code that is not a test, by the same rule as merge-once (ADR-0018)."""
+    return path.endswith(".py") and not is_test_file(path)
 
 
 def changed_lines(patch: str) -> Set[int]:

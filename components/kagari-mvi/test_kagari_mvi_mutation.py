@@ -76,7 +76,9 @@ class MutantTest(unittest.TestCase):
 
     def test_test_files_and_other_languages_are_no_target(self):
         self.assertTrue(all(map(mutants.is_target, ("a.py", "src/latest.py", "kagari_mvi_merge.py"))))
-        self.assertFalse(any(map(mutants.is_target, ("a.cpp", "tests/a.py", "x/test_a.py", "a_test.py", "conftest.py", "kagari_mvi_testkit.py"))))
+        for path in ("a.cpp", "tests/a.py", "x/test_a.py", "a_test.py", "conftest.py", "kagari_mvi_testkit.py", "app/tests.py",
+                     "foo_tests.py", "integration_tests/a.py", "Tests/a.py", "src/testing/a.py", "testutils.py", "specs/a.py"):
+            self.assertFalse(mutants.is_target(path), path)
 
     def test_the_order_covers_the_whole_change_early_and_keeps_every_mutant(self):
         self.assertEqual(mutants.spread([]), [])
@@ -250,9 +252,25 @@ class MutationOnceTest(unittest.TestCase):
         with mock.patch.object(mutation, "MAX_MUTANTS", 2):
             self.once()
         self.assertIn(" / 2（変異の候補は 6 件。上限の 2 件まで実行した）", self.posted[0][1])
-        self.posted = []
-        self.once(minutes=0)
-        self.assertIn("気づいた変異: 0 / 0（変異の候補は 6 件。0 分の上限まで実行した。テスト 1 回が長く、1 件も実行できなかった", self.posted[0][1])
+        self.posted, clock = [], iter([0, 0, 1, 1, 299])  # the deadline, the unchanged run, one mutant, no time for another
+        with mock.patch.object(mutation, "time", mock.Mock(monotonic=lambda: next(clock))):
+            self.assertEqual(self.once(), 0, self.logs)
+        self.assertIn(" / 1（変異の候補は 6 件。5 分の上限まで実行した）", self.posted[0][1])
+
+    def test_no_time_for_one_mutant_gives_no_report_and_the_next_pr_is_tried(self):
+        self.others = [dict(self.pull, number=80)]
+        self.assertEqual(self.once(minutes=0), 0)
+        self.assertEqual(self.posted, [])
+        self.assertEqual([line.split(" is too short")[0][-11:] for line in self.logs if "no mutant was run" in line], ["--minutes 0"] * 2)
+        self.assertEqual(os.listdir(os.path.join(self.work, "wt", "o__r")), [])
+
+    def test_a_head_with_a_report_gets_another_only_when_the_pr_is_named(self):
+        with mock.patch.object(mutation, "MAX_MUTANTS", 2):
+            self.once()
+        self.comments.append(self.posted.pop()[1])
+        self.assertEqual((self.once(), self.posted), (0, []))
+        self.assertEqual(self.once(pr=90), 0, self.logs)
+        self.assertIn(" / 6（変異の候補は 6 件。すべて実行した）", self.posted[0][1])
 
     def test_a_test_that_fails_without_a_mutant_gives_no_report(self):
         self.issue["body"] = self.issue["body"].replace("test_calc.py", "absent.py")
