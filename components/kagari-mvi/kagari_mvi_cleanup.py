@@ -15,9 +15,9 @@ from typing import Any, Dict, List, Optional
 import kagari_mvi_lock as lock
 from kagari_mvi_exec import SAFE_GIT, CommandError
 
-LEFTOVER = re.compile(r"^issue-(\d+)(?:\.verify|\.review)?$")
+LEFTOVER = re.compile(r"^issue-(\d+)(?:\.verify|\.review|\.mutate)?$")
 BRANCH = re.compile(r"^kagari/issue-(\d+)$")
-SUFFIXES = ("", ".verify", ".review")
+SUFFIXES = ("", ".verify", ".review", ".mutate")
 FAILED_MARK = "kagari-mvi: cleanup failed (not blocked)."  # fixed: tells whether the Issue already has the comment
 
 
